@@ -57,8 +57,8 @@ Gallery is offline by design:
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/<owner>/<repo>.git
-cd <repo>
+git clone https://github.com/yuuge7/gallery.git
+cd gallery
 ```
 
 ### 2. Set up the Android SDK
