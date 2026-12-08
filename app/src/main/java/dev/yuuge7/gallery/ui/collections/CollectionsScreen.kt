@@ -1,0 +1,205 @@
+package dev.yuuge7.gallery.ui.collections
+
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.yuuge7.gallery.data.Album
+import dev.yuuge7.gallery.data.MediaSource
+import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.common.Thumbnail
+import dev.yuuge7.gallery.ui.people.PeopleSection
+import kotlinx.coroutines.launch
+
+@Composable
+fun CollectionsScreen(navBar: @Composable () -> Unit) {
+    val appState = LocalAppState.current
+    val container = LocalAppContainer.current
+    val albums by container.media.albums.collectAsStateWithLifecycle()
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Collections") },
+                actions = {
+                    IconButton(onClick = { appState.push(Route.Settings) }) { Icon(Icons.Outlined.Settings, "Settings") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
+        },
+        bottomBar = navBar,
+    ) { padding ->
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 16.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item { ShortcutTile(Icons.Outlined.StarBorder, "Favorites") { appState.push(Route.Album(MediaSource.Favorites)) } }
+            item { ShortcutTile(Icons.Outlined.VideoLibrary, "Videos") { appState.push(Route.Album(MediaSource.Videos)) } }
+            item { ShortcutTile(Icons.Outlined.History, "Recently added") { appState.push(Route.Album(MediaSource.RecentlyAdded)) } }
+            item { ShortcutTile(Icons.Outlined.Delete, "Trash") { appState.push(Route.Trash) } }
+
+            item(span = { GridItemSpan(maxLineSpan) }, key = "people") {
+                // The grid already pads 16dp on each side.
+                PeopleSection(title = "People", emptyHint = null, horizontalPadding = 0.dp)
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "On this device",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                )
+            }
+            items(albums, key = { it.bucketId }) { album ->
+                AlbumCard(
+                    album = album,
+                    hiddenFromPhotos = album.bucketId in settings.hiddenBuckets,
+                    onOpen = {
+                        appState.push(Route.Album(MediaSource.Folder(album.bucketId, album.name, album.relativePath)))
+                    },
+                    onToggleHidden = { hidden -> scope.launch { container.settings.setBucketHidden(album.bucketId, hidden) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutTile(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(label, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
+
+@Composable
+private fun AlbumCard(
+    album: Album,
+    hiddenFromPhotos: Boolean,
+    onOpen: () -> Unit,
+    onToggleHidden: (Boolean) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+        ) {
+            Box {
+                Thumbnail(
+                    album.cover,
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(16.dp)),
+                )
+                if (hiddenFromPhotos) {
+                    Icon(
+                        Icons.Outlined.VisibilityOff,
+                        contentDescription = "Hidden from Photos",
+                        tint = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    )
+                }
+            }
+            Text(
+                album.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp, start = 2.dp),
+            )
+            Text(
+                if (album.count == 1) "1 item" else "${album.count} items",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(if (hiddenFromPhotos) "Show in Photos" else "Hide from Photos") },
+                leadingIcon = {
+                    Icon(if (hiddenFromPhotos) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, null)
+                },
+                onClick = {
+                    menu = false
+                    onToggleHidden(!hiddenFromPhotos)
+                },
+            )
+        }
+    }
+}

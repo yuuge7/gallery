@@ -1,0 +1,778 @@
+package dev.yuuge7.gallery.ui.viewer
+
+import android.graphics.Color as AndroidColor
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.thumb
+import dev.yuuge7.gallery.data.formatDuration
+import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.ViewerMode
+import dev.yuuge7.gallery.ui.ViewerSession
+import dev.yuuge7.gallery.ui.common.ConfirmDialog
+import dev.yuuge7.gallery.ui.common.FolderPickerSheet
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.common.TextInputDialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
+    val appState = LocalAppState.current
+    val actions = LocalMediaActions.current
+    val container = LocalAppContainer.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val loaded by session.items.collectAsState(initial = session.initial)
+    val items = loaded ?: session.initial
+    val currentItems by rememberUpdatedState(items)
+
+    val startIndex = remember { session.initial.indexOfFirst { it.id == session.startId }.coerceAtLeast(0) }
+    val pager = rememberPagerState(initialPage = startIndex) { items.size }
+    var currentId by remember { mutableLongStateOf(session.startId) }
+    val current = items.firstOrNull { it.id == currentId } ?: items.getOrNull(pager.currentPage.coerceAtMost(items.lastIndex))
+
+    var chrome by remember { mutableStateOf(true) }
+    var slideshow by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var folderPicker by remember { mutableStateOf<Boolean?>(null) } // move?
+    var renaming by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    // Entry / exit animation: grows out of the grid cell, shrinks back into it.
+    val progress = remember { Animatable(0f) }
+    var heroFrom by remember { mutableStateOf(appState.thumbBounds[session.startId]) }
+    var closing by remember { mutableStateOf(false) }
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    val dragAnim = remember { Animatable(0f) }
+
+    val zoomStates = remember { HashMap<Long, ZoomState>() }
+    fun zoomOf(id: Long) = zoomStates.getOrPut(id) { ZoomState() }
+    val currentZoomed = current?.let { zoomOf(it.id).isZoomed } ?: false
+
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
+
+    fun close() {
+        if (closing) return
+        closing = true
+        slideshow = false
+        scope.launch {
+            heroFrom = current?.let { appState.thumbBounds[it.id] }
+            progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+            onClosed()
+        }
+    }
+
+    // Follow the pager.
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.currentPage }.collect { page ->
+            currentItems.getOrNull(page)?.let {
+                currentId = it.id
+                appState.viewerCurrentId = it.id
+            }
+        }
+    }
+    // Follow list changes: deletions, favorites, a freshly saved edit.
+    LaunchedEffect(items) {
+        if (items.isEmpty()) {
+            if (loaded != null) close()
+            return@LaunchedEffect
+        }
+        val jump = appState.viewerJumpTo
+        val jumpIdx = jump?.let { id -> items.indexOfFirst { it.id == id } } ?: -1
+        if (jumpIdx >= 0) {
+            appState.viewerJumpTo = null
+            pager.scrollToPage(jumpIdx)
+            currentId = items[jumpIdx].id
+            appState.viewerCurrentId = currentId
+            return@LaunchedEffect
+        }
+        val idx = items.indexOfFirst { it.id == currentId }
+        if (idx >= 0) {
+            if (idx != pager.currentPage) pager.scrollToPage(idx)
+        } else {
+            val fallback = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+            currentId = fallback.id
+            appState.viewerCurrentId = fallback.id
+        }
+    }
+
+    LaunchedEffect(slideshow) {
+        if (!slideshow) return@LaunchedEffect
+        chrome = false
+        while (slideshow) {
+            delay(4000)
+            val next = pager.currentPage + 1
+            if (next >= items.size) slideshow = false else pager.animateScrollToPage(next)
+        }
+    }
+
+    // ---- Video ----
+    val player = remember { ExoPlayer.Builder(context).build() }
+    var playing by remember { mutableStateOf(false) }
+    var firstFrame by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var muted by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(current?.id) {
+        firstFrame = false
+        position = 0
+        duration = current?.durationMs ?: 0
+        if (current?.isVideo == true) {
+            player.setMediaItem(ExoMediaItem.fromUri(current.uri))
+            player.prepare()
+            player.playWhenReady = true
+        } else {
+            player.stop()
+            player.clearMediaItems()
+        }
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            position = player.currentPosition
+            if (player.duration > 0) duration = player.duration
+            delay(200)
+        }
+        position = player.currentPosition
+    }
+    LifecycleResumeEffect(player) {
+        onPauseOrDispose { player.pause() }
+    }
+    val view = LocalView.current
+    DisposableEffect(playing) {
+        view.keepScreenOn = playing
+        onDispose { view.keepScreenOn = false }
+    }
+
+    // ---- System bars: light icons on black, hidden with the chrome ----
+    val activity = LocalActivity.current
+    val window = activity?.window
+    DisposableEffect(window) {
+        if (window == null) return@DisposableEffect onDispose {}
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val lightStatus = controller.isAppearanceLightStatusBars
+        val lightNav = controller.isAppearanceLightNavigationBars
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.isAppearanceLightStatusBars = lightStatus
+            controller.isAppearanceLightNavigationBars = lightNav
+        }
+    }
+    LaunchedEffect(chrome, window) {
+        if (window == null) return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (chrome) controller.show(WindowInsetsCompat.Type.systemBars())
+        else controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    BackHandler { close() }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val box = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val dragFraction = (abs(drag.y) / (box.height * 0.5f)).coerceIn(0f, 1f)
+        val dragScale = 1f - 0.25f * dragFraction
+        val heroActive = heroFrom != null && progress.value < 1f
+        val fadeOnly = heroFrom == null
+
+        fun displayedRect(item: MediaItem): Rect {
+            val fit = ZoomState.fitSize(box, item.aspectRatio) * dragScale
+            val center = Offset(box.width / 2 + drag.x, box.height / 2 + drag.y)
+            return Rect(center - Offset(fit.width / 2, fit.height / 2), fit)
+        }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = progress.value * (1f - dragFraction) }
+                .background(Color.Black)
+        )
+
+        if (items.isNotEmpty()) {
+            HorizontalPager(
+                state = pager,
+                key = { items.getOrNull(it)?.id ?: it },
+                beyondViewportPageCount = 1,
+                userScrollEnabled = !currentZoomed && drag == Offset.Zero && !closing,
+                pageSpacing = 16.dp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = when {
+                            heroActive -> 0f
+                            fadeOnly -> progress.value
+                            else -> 1f
+                        }
+                        val s = dragScale * (if (fadeOnly) 0.92f + 0.08f * progress.value else 1f)
+                        scaleX = s
+                        scaleY = s
+                        translationX = drag.x
+                        translationY = drag.y
+                    },
+            ) { page ->
+                val item = items.getOrNull(page) ?: return@HorizontalPager
+                val isCurrent = page == pager.currentPage
+                val zoom = zoomOf(item.id)
+                LaunchedEffect(isCurrent) { if (!isCurrent) zoom.snapReset() }
+                val onTap = {
+                    if (slideshow) slideshow = false
+                    chrome = !chrome
+                }
+                val onVDrag: (Float) -> Unit = { dy -> drag = Offset(drag.x, drag.y + dy) }
+                val onVDragEnd: (Float) -> Unit = { vy ->
+                    val threshold = with(density) { 96.dp.toPx() }
+                    when {
+                        drag.y > threshold || vy > 2500f -> close()
+                        else -> {
+                            if (drag.y < -threshold / 2 || vy < -2500f) showDetails = true
+                            scope.launch {
+                                val start = drag
+                                dragAnim.snapTo(1f)
+                                dragAnim.animateTo(0f, tween(200)) { drag = start * value }
+                            }
+                        }
+                    }
+                }
+                if (item.isVideo) {
+                    VideoPage(
+                        item = item,
+                        isCurrent = isCurrent,
+                        player = player,
+                        showPoster = !isCurrent || !firstFrame,
+                        zoom = zoom,
+                        onTap = onTap,
+                        onVDrag = onVDrag,
+                        onVDragEnd = onVDragEnd,
+                    )
+                } else {
+                    PhotoPage(item, zoom, onTap, onVDrag, onVDragEnd)
+                }
+            }
+        }
+
+        if (heroActive && current != null) {
+            val from = heroFrom!!
+            val rect = lerpRect(from, displayedRect(current), progress.value)
+            with(density) {
+                AsyncImage(
+                    model = current.thumb(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                        .size(rect.width.toDp(), rect.height.toDp())
+                        .clipToBounds(),
+                )
+            }
+        }
+
+        val chromeVisible = chrome && !heroActive && !closing && drag == Offset.Zero && current != null
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            if (current != null) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
+                        .statusBarsPadding()
+                        .height(64.dp)
+                ) {
+                if (session.mode != ViewerMode.External && current.dateTaken > 0) {
+                    val (day, time) = remember(current.dateTaken) { viewerTitle(current.dateTaken) }
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(day, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(time, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { close() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (session.mode == ViewerMode.Normal) {
+                        IconButton(onClick = { actions.setFavorite(listOf(current), !current.isFavorite) }) {
+                            Icon(
+                                if (current.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                if (current.isFavorite) "Remove from favorites" else "Add to favorites",
+                                tint = Color.White,
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Outlined.MoreVert, "More options", tint = Color.White)
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                MenuItem("Slideshow", Icons.Outlined.Slideshow) {
+                                    menuOpen = false
+                                    slideshow = true
+                                }
+                                if (!current.isVideo) {
+                                    MenuItem("Use as", Icons.Outlined.Wallpaper) {
+                                        menuOpen = false
+                                        actions.useAs(current)
+                                    }
+                                }
+                                MenuItem("Copy to folder", Icons.Outlined.ContentCopy) {
+                                    menuOpen = false
+                                    folderPicker = false
+                                }
+                                MenuItem("Move to folder", Icons.AutoMirrored.Outlined.DriveFileMove) {
+                                    menuOpen = false
+                                    folderPicker = true
+                                }
+                                MenuItem("Rename", Icons.Outlined.DriveFileRenameOutline) {
+                                    menuOpen = false
+                                    renaming = true
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            if (current != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+                        .navigationBarsPadding()
+                ) {
+                    if (current.isVideo) {
+                        VideoControls(
+                            playing = playing,
+                            position = position,
+                            duration = duration,
+                            muted = muted,
+                            onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
+                            onSeek = { player.seekTo(it); position = it },
+                            onMute = {
+                                muted = !muted
+                                player.volume = if (muted) 0f else 1f
+                            },
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(72.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (session.mode) {
+                            ViewerMode.Normal -> {
+                                BottomAction(Icons.Outlined.Share, "Share") { actions.share(listOf(current)) }
+                                if (!current.isVideo) {
+                                    BottomAction(Icons.Outlined.Tune, "Edit") { appState.editing = current }
+                                }
+                                BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
+                                BottomAction(Icons.Outlined.Delete, "Delete") { actions.trash(listOf(current)) }
+                            }
+                            ViewerMode.Trash -> {
+                                BottomAction(Icons.Outlined.RestoreFromTrash, "Restore") { actions.restore(listOf(current)) }
+                                BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
+                                BottomAction(Icons.Outlined.DeleteForever, "Delete") { confirmDelete = true }
+                            }
+                            ViewerMode.External -> {
+                                BottomAction(Icons.Outlined.Share, "Share") { actions.share(listOf(current)) }
+                                BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDetails && current != null) {
+        DetailsSheet(current) { showDetails = false }
+    }
+    folderPicker?.let { move ->
+        val albums by container.media.albums.collectAsState()
+        if (current != null) {
+            FolderPickerSheet(
+                albums = albums.filter { it.bucketId != current.bucketId },
+                items = listOf(current),
+                initialMove = move,
+                onDismiss = { folderPicker = null },
+                onPick = { path, doMove ->
+                    folderPicker = null
+                    if (doMove) actions.moveTo(listOf(current), path) else actions.copyTo(listOf(current), path)
+                },
+            )
+        }
+    }
+    if (renaming && current != null) {
+        TextInputDialog(
+            title = "Rename",
+            initial = current.baseName,
+            confirm = "Rename",
+            onDismiss = { renaming = false },
+            onConfirm = {
+                renaming = false
+                actions.rename(current, it)
+            },
+        )
+    }
+    if (confirmDelete && current != null) {
+        ConfirmDialog(
+            title = "Delete permanently?",
+            text = "This item will be deleted from your device. This can't be undone.",
+            confirm = "Delete",
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                actions.deleteForever(listOf(current))
+            },
+        )
+    }
+}
+
+private fun lerpRect(a: Rect, b: Rect, t: Float) = Rect(lerp(a.topLeft, b.topLeft, t), lerp(a.bottomRight, b.bottomRight, t))
+
+@Composable
+private fun PhotoPage(
+    item: MediaItem,
+    zoom: ZoomState,
+    onTap: () -> Unit,
+    onVDrag: (Float) -> Unit,
+    onVDragEnd: (Float) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .viewerGestures(zoom, zoomEnabled = true, scope = scope, onTap = onTap, onVerticalDrag = onVDrag, onVerticalDragEnd = onVDragEnd)
+    ) {
+        zoom.setLayout(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), item.aspectRatio)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offset.x
+                    translationY = zoom.offset.y
+                }
+        ) {
+            // Thumbnail first (already in memory from the grid), then the screen-sized decode on top.
+            AsyncImage(
+                model = item.thumb(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            AsyncImage(
+                model = remember(item.uri, item.dateModified) {
+                    ImageRequest.Builder(context).data(item.uri).memoryCacheKey("full:${item.uri}:${item.dateModified}").build()
+                },
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (zoom.scale > 1.4f) {
+                AsyncImage(
+                    model = remember(item.uri, item.dateModified) {
+                        ImageRequest.Builder(context)
+                            .data(item.uri)
+                            .size(4096)
+                            .precision(Precision.INEXACT)
+                            .memoryCacheKey("hi:${item.uri}:${item.dateModified}")
+                            .build()
+                    },
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoPage(
+    item: MediaItem,
+    isCurrent: Boolean,
+    player: ExoPlayer,
+    showPoster: Boolean,
+    zoom: ZoomState,
+    onTap: () -> Unit,
+    onVDrag: (Float) -> Unit,
+    onVDragEnd: (Float) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        if (isCurrent) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                        this.player = player
+                    }
+                },
+                update = { it.player = player },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (showPoster) {
+            AsyncImage(
+                model = item.thumb(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (!isCurrent) {
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(64.dp)
+                    .background(Color.Black.copy(alpha = 0.4f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(40.dp))
+            }
+        }
+        // On top of the PlayerView so the view never steals gestures.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .viewerGestures(zoom, zoomEnabled = false, scope = scope, onTap = onTap, onVerticalDrag = onVDrag, onVerticalDragEnd = onVDragEnd)
+        )
+    }
+}
+
+@Composable
+private fun VideoControls(
+    playing: Boolean,
+    position: Long,
+    duration: Long,
+    muted: Boolean,
+    onPlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onMute: () -> Unit,
+) {
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    var lastSeek by remember { mutableFloatStateOf(0f) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onPlayPause) {
+            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+        }
+        Text(formatDuration(position), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        Slider(
+            value = scrubbing ?: if (duration > 0) position.toFloat() / duration else 0f,
+            onValueChange = {
+                scrubbing = it
+                if (abs(it - lastSeek) > 0.01f) {
+                    lastSeek = it
+                    onSeek((it * duration).toLong())
+                }
+            },
+            onValueChangeFinished = {
+                scrubbing?.let { onSeek((it * duration).toLong()) }
+                scrubbing = null
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp),
+        )
+        Text(formatDuration(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        IconButton(onClick = onMute) {
+            Icon(
+                if (muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                if (muted) "Unmute" else "Mute",
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+/** "Dec 7" (or "Dec 7, 2024" in another year) and a localized time, like the viewer title of most gallery apps. */
+private fun viewerTitle(epochMs: Long): Pair<String, String> {
+    val zone = java.time.ZoneId.systemDefault()
+    val at = java.time.Instant.ofEpochMilli(epochMs).atZone(zone)
+    val locale = java.util.Locale.getDefault()
+    val sameYear = at.year == java.time.LocalDate.now(zone).year
+    val day = java.time.format.DateTimeFormatter.ofPattern(if (sameYear) "MMM d" else "MMM d, yyyy", locale).format(at)
+    val time = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(locale).format(at)
+    return day to time
+}
+
+@Composable
+private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .width(76.dp)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun MenuItem(text: String, icon: ImageVector, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        leadingIcon = { Icon(icon, null) },
+        onClick = onClick,
+    )
+}

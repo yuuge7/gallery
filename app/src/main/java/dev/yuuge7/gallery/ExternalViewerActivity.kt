@@ -1,0 +1,107 @@
+package dev.yuuge7.gallery
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import dev.yuuge7.gallery.data.MediaItem
+
+/**
+ * Shows one photo or video another app asked us to open (ACTION_VIEW). Runs in its own task
+ * (taskAffinity="" in the manifest), so it never piles up on top of the library: launching
+ * Gallery afterwards opens the library, not a stale viewer.
+ */
+class ExternalViewerActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val item = externalItem(this, intent)
+        if (item == null) {
+            Toast.makeText(this, "Can't open this file", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        setGalleryContent(external = item)
+    }
+}
+
+private const val TAG = "ExternalViewer"
+
+/** The item behind a VIEW intent, or null when there is none or it can't be read. */
+internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
+    if (intent?.action != Intent.ACTION_VIEW) return null
+    val uri = intent.data ?: return null
+    val resolver = context.contentResolver
+    val mime = intent.type ?: runCatching { resolver.getType(uri) }.getOrNull() ?: "image/*"
+    val isVideo = mime.startsWith("video")
+
+    var width = 0
+    var height = 0
+    val readable = runCatching {
+        if (isVideo) {
+            resolver.openFileDescriptor(uri, "r")!!.close()
+        } else {
+            resolver.openInputStream(uri)!!.use {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(it, null, opts)
+                width = opts.outWidth
+                height = opts.outHeight
+            }
+            check(width > 0 && height > 0) { "Not a decodable image" }
+        }
+    }.onFailure { Log.w(TAG, "Can't read $uri", it) }.isSuccess
+    if (!readable) return null
+
+    var name = uri.lastPathSegment ?: "Photo"
+    var size = 0L
+    runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) {
+                if (!it.isNull(0)) name = it.getString(0)
+                if (!it.isNull(1)) size = it.getLong(1)
+            }
+        }
+    }
+    return MediaItem(
+        id = -1,
+        displayName = name,
+        mimeType = mime,
+        // 0 = unknown; the details sheet then leaves the date out instead of showing "now".
+        dateTaken = captureTime(context, uri),
+        dateAdded = 0,
+        dateModified = 0,
+        size = size,
+        width = width,
+        height = height,
+        orientation = 0,
+        durationMs = 0,
+        bucketId = -1,
+        bucketName = "",
+        relativePath = "",
+        isFavorite = false,
+        isVideo = isVideo,
+        externalUri = uri.toString(),
+    )
+}
+
+/** Capture (or else modification) time when the provider is MediaStore; 0 otherwise. */
+private fun captureTime(context: Context, uri: Uri): Long {
+    if (uri.authority != MediaStore.AUTHORITY) return 0
+    return runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED), null, null, null
+        )?.use { c ->
+            if (!c.moveToFirst()) return@use 0L
+            val taken = if (c.isNull(0)) 0L else c.getLong(0)
+            val modifiedSec = if (c.isNull(1)) 0L else c.getLong(1)
+            taken.takeIf { it > 0 } ?: (modifiedSec * 1000)
+        } ?: 0L
+    }.getOrDefault(0L)
+}

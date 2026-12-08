@@ -1,0 +1,39 @@
+# Gradle and build output
+.gradle/
+build/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Local machine config (SDK path)
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+.navigation/
+
+# Release signing: never commit the key or its passwords (see README, "Release signing")
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+# Secrets and logs
+.env
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Markdown stays local except the README (keeps CLAUDE.md and notes out of the repo)
+*.md
+!README.md

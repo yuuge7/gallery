@@ -1,0 +1,239 @@
+package dev.yuuge7.gallery.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.faces.FaceIndexWorker
+import dev.yuuge7.gallery.data.search.LabelIndexWorker
+import dev.yuuge7.gallery.ui.album.AlbumScreen
+import dev.yuuge7.gallery.ui.album.TrashScreen
+import dev.yuuge7.gallery.ui.collections.CollectionsScreen
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.common.rememberMediaActions
+import dev.yuuge7.gallery.ui.editor.EditorScreen
+import dev.yuuge7.gallery.ui.memories.StoryScreen
+import dev.yuuge7.gallery.ui.people.PersonScreen
+import dev.yuuge7.gallery.ui.photos.PhotosScreen
+import dev.yuuge7.gallery.ui.search.SearchScreen
+import dev.yuuge7.gallery.ui.settings.SettingsScreen
+import dev.yuuge7.gallery.ui.viewer.ViewerScreen
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+
+@Composable
+fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
+    val container = LocalAppContainer.current
+    val appState = remember { AppState() }
+    val actions = rememberMediaActions(container.media, appState.snackbar)
+
+    CompositionLocalProvider(LocalAppState provides appState, LocalMediaActions provides actions) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (externalItem != null) {
+                val session = remember {
+                    ViewerSession(flowOf(listOf(externalItem)), listOf(externalItem), externalItem.id, ViewerMode.External)
+                }
+                ViewerScreen(session, onClosed = onExternalClose)
+            } else {
+                Library(appState)
+            }
+            SnackbarHost(
+                appState.snackbar,
+                // Over the editor's tool rows a bottom snackbar would hide Rotate/Flip; show it up top there.
+                if (appState.editing != null) {
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 88.dp)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Library(appState: AppState) {
+    val container = LocalAppContainer.current
+    val context = LocalContext.current
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+    var access by remember { mutableStateOf(mediaAccess(context)) }
+    var asked by remember { mutableStateOf(false) }
+    // Android stops showing the prompt after repeated denials; then only app settings can grant access.
+    var blocked by remember { mutableStateOf(false) }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        asked = true
+        access = mediaAccess(context)
+        blocked = access == MediaAccess.None && activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(activity, mediaPermissions().first())
+        container.media.refresh()
+    }
+    LifecycleResumeEffect(Unit) {
+        val now = mediaAccess(context)
+        if (now != access) {
+            access = now
+            container.media.refresh()
+        }
+        onPauseOrDispose { }
+    }
+    // Index at start and again whenever the library changes (new photo, edit, delete). The workers
+    // are incremental and unique (KEEP), so a burst of changes costs at most one extra quick pass.
+    LaunchedEffect(access, settings.labelIndexing, settings.faceGrouping) {
+        if (access == MediaAccess.None || !(settings.labelIndexing || settings.faceGrouping)) return@LaunchedEffect
+        container.media.media.filterNotNull().debounce(2_000).collect {
+            if (settings.labelIndexing) LabelIndexWorker.enqueue(context)
+            if (settings.faceGrouping) FaceIndexWorker.enqueue(context)
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (access == MediaAccess.None) launcher.launch(mediaPermissions())
+    }
+
+    if (access == MediaAccess.None) {
+        PermissionScreen(askedBefore = asked, blocked = blocked, onRequest = { launcher.launch(mediaPermissions()) })
+        return
+    }
+
+    // Declared before the screens so a screen's own back handling (clearing a selection) wins.
+    BackHandler(enabled = appState.stack.isNotEmpty()) { appState.pop() }
+    BackHandler(enabled = appState.stack.isEmpty() && appState.tab != Tab.Photos) { appState.tab = Tab.Photos }
+    BackHandler(enabled = appState.stack.isEmpty() && appState.tab == Tab.Photos && appState.photosSelection.isNotEmpty()) {
+        appState.photosSelection = emptySet()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = appState.stack.lastOrNull(),
+            transitionSpec = {
+                val forward = (targetState != null && initialState == null) ||
+                    (targetState != null && appState.stack.size > 1 && appState.stack.last() == targetState)
+                if (forward) {
+                    (slideInHorizontally(tween(250)) { it / 5 } + fadeIn(tween(250))) togetherWith fadeOut(tween(150))
+                } else {
+                    fadeIn(tween(200)) togetherWith (slideOutHorizontally(tween(250)) { it / 5 } + fadeOut(tween(200)))
+                }
+            },
+            label = "route",
+        ) { route ->
+            when (route) {
+                null -> Tabs(appState, partial = access == MediaAccess.Partial) { launcher.launch(mediaPermissions()) }
+                is Route.Album -> AlbumScreen(route.source)
+                Route.Trash -> TrashScreen()
+                Route.Settings -> SettingsScreen()
+                is Route.Person -> PersonScreen(route.personId)
+            }
+        }
+
+        appState.viewer?.let { session ->
+            key(session) {
+                ViewerScreen(session, onClosed = { appState.closeViewer() })
+            }
+        }
+        appState.story?.let { memory ->
+            key(memory.key) {
+                StoryScreen(memory) { appState.story = null }
+            }
+        }
+        appState.editing?.let { item ->
+            key(item.id) {
+                EditorScreen(item) { savedId ->
+                    appState.editing = null
+                    if (savedId != null) appState.viewerJumpTo = savedId
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tabs(appState: AppState, partial: Boolean, onManageAccess: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val navBar: @Composable () -> Unit = {
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+            TabItem(appState, Tab.Photos, "Photos", Icons.Filled.Photo, Icons.Outlined.Photo) {
+                if (appState.tab == Tab.Photos) scope.launch { appState.photosGrid.animateScrollToItem(0) }
+            }
+            TabItem(appState, Tab.Collections, "Collections", Icons.Filled.PhotoLibrary, Icons.Outlined.PhotoLibrary)
+            TabItem(appState, Tab.Search, "Search", Icons.Filled.Search, Icons.Outlined.Search)
+        }
+    }
+    when (appState.tab) {
+        Tab.Photos -> PhotosScreen(partial, onManageAccess, navBar)
+        Tab.Collections -> CollectionsScreen(navBar)
+        Tab.Search -> SearchScreen(navBar)
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.TabItem(
+    appState: AppState,
+    tab: Tab,
+    label: String,
+    selectedIcon: ImageVector,
+    icon: ImageVector,
+    onReselect: () -> Unit = {},
+) {
+    val selected = appState.tab == tab
+    NavigationBarItem(
+        selected = selected,
+        onClick = { if (selected) onReselect() else appState.tab = tab },
+        icon = { Icon(if (selected) selectedIcon else icon, contentDescription = null) },
+        label = { Text(label) },
+    )
+}

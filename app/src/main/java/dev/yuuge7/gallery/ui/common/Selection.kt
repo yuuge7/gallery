@@ -1,0 +1,115 @@
+package dev.yuuge7.gallery.ui.common
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AddToPhotos
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.ui.LocalAppContainer
+
+@Composable
+fun SelectionTopBar(count: Int, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onClear) { Icon(Icons.Filled.Close, "Clear selection") }
+        },
+        title = { Text("$count selected") },
+        actions = actions,
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+    )
+}
+
+data class BarAction(val icon: ImageVector, val label: String, val onClick: () -> Unit)
+
+@Composable
+fun SelectionBottomBar(actions: List<BarAction>) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(80.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actions.forEach { action ->
+                Column(
+                    Modifier
+                        .width(80.dp)
+                        .clickable(onClick = action.onClick)
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(action.icon, contentDescription = null)
+                    Spacer(Modifier.height(4.dp))
+                    Text(action.label, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+/** Share / Favorite / Add to folder / Delete for a selection in any library grid. */
+@Composable
+fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
+    val actions = LocalMediaActions.current
+    val container = LocalAppContainer.current
+    var picker by remember { mutableStateOf(false) }
+    val allFavorite = selected.isNotEmpty() && selected.all { it.isFavorite }
+    SelectionBottomBar(
+        listOf(
+            BarAction(Icons.Outlined.Share, "Share") { actions.share(selected) },
+            BarAction(if (allFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder, if (allFavorite) "Unfavorite" else "Favorite") {
+                actions.setFavorite(selected, !allFavorite, onDone)
+            },
+            BarAction(Icons.Outlined.AddToPhotos, "Add to") { picker = true },
+            BarAction(Icons.Outlined.Delete, "Delete") { actions.trash(selected, onDone) },
+        )
+    )
+    if (picker) {
+        val albums by container.media.albums.collectAsState()
+        FolderPickerSheet(
+            albums = albums,
+            items = selected,
+            onDismiss = { picker = false },
+            onPick = { path, move ->
+                picker = false
+                if (move) actions.moveTo(selected, path, onDone) else {
+                    actions.copyTo(selected, path)
+                    onDone()
+                }
+            },
+        )
+    }
+}

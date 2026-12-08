@@ -1,0 +1,116 @@
+package dev.yuuge7.gallery.ui.grid
+
+import androidx.compose.runtime.Immutable
+import dev.yuuge7.gallery.data.MediaItem
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+enum class Grouping { Day, Month, None }
+
+/** Pinch steps through these, like zooming the timeline in and out. */
+enum class GridLevel(val columns: Int, val grouping: Grouping) {
+    Comfortable(3, Grouping.Day),
+    Compact(5, Grouping.Day),
+    Month(7, Grouping.Month);
+
+    fun zoomIn(): GridLevel = entries.getOrElse(ordinal - 1) { this }
+    fun zoomOut(): GridLevel = entries.getOrElse(ordinal + 1) { this }
+}
+
+sealed interface GridEntry {
+    val key: Any
+}
+
+/** Date header covering media indices [start, end). */
+@Immutable
+data class HeaderEntry(override val key: String, val title: String, val start: Int, val end: Int) : GridEntry
+
+@Immutable
+data class MediaEntry(val item: MediaItem, val index: Int) : GridEntry {
+    override val key: Any get() = item.id
+}
+
+@Immutable
+class Timeline(
+    val items: List<MediaItem>,
+    val entries: List<GridEntry>,
+    /** media index → entry index */
+    private val entryOfMedia: IntArray,
+) {
+    private val indexOfId: Map<Long, Int> by lazy {
+        HashMap<Long, Int>(items.size * 2).also { m -> items.forEachIndexed { i, it -> m[it.id] = i } }
+    }
+
+    fun entryIndexOf(mediaIndex: Int): Int = entryOfMedia[mediaIndex]
+    fun mediaIndexOf(id: Long): Int = indexOfId[id] ?: -1
+}
+
+object TimelineBuilder {
+    fun build(
+        items: List<MediaItem>,
+        grouping: Grouping,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): Timeline {
+        val entries = ArrayList<GridEntry>(items.size + items.size / 4 + 1)
+        val entryOfMedia = IntArray(items.size)
+        if (grouping == Grouping.None) {
+            items.forEachIndexed { i, item ->
+                entryOfMedia[i] = entries.size
+                entries += MediaEntry(item, i)
+            }
+            return Timeline(items, entries, entryOfMedia)
+        }
+        val labels = HeaderLabels(today, locale)
+        var groupKey: Long = Long.MIN_VALUE
+        var headerAt = -1
+        var groupStart = 0
+        items.forEachIndexed { i, item ->
+            val date = Instant.ofEpochMilli(item.dateTaken).atZone(zone).toLocalDate()
+            val key = when (grouping) {
+                Grouping.Day -> date.toEpochDay()
+                else -> date.year * 12L + date.monthValue
+            }
+            if (key != groupKey) {
+                if (headerAt >= 0) {
+                    entries[headerAt] = (entries[headerAt] as HeaderEntry).copy(end = i)
+                }
+                groupKey = key
+                groupStart = i
+                headerAt = entries.size
+                val title = if (grouping == Grouping.Day) labels.day(date) else labels.month(date)
+                entries += HeaderEntry("h-$grouping-$key", title, groupStart, groupStart)
+            }
+            entryOfMedia[i] = entries.size
+            entries += MediaEntry(item, i)
+        }
+        if (headerAt >= 0) {
+            entries[headerAt] = (entries[headerAt] as HeaderEntry).copy(end = items.size)
+        }
+        return Timeline(items, entries, entryOfMedia)
+    }
+}
+
+class HeaderLabels(private val today: LocalDate, locale: Locale) {
+    private val dayThisYear = DateTimeFormatter.ofPattern("EEE, MMM d", locale)
+    private val dayOtherYear = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale)
+    private val monthThisYear = DateTimeFormatter.ofPattern("MMMM", locale)
+    private val monthOtherYear = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
+
+    fun day(date: LocalDate): String = when {
+        date == today -> "Today"
+        date == today.minusDays(1) -> "Yesterday"
+        date.year == today.year -> dayThisYear.format(date)
+        else -> dayOtherYear.format(date)
+    }
+
+    fun month(date: LocalDate): String =
+        if (date.year == today.year) monthThisYear.format(date) else monthOtherYear.format(date)
+}
+
+fun scrollLabelFor(item: MediaItem, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String =
+    DateTimeFormatter.ofPattern("MMM yyyy", locale).format(Instant.ofEpochMilli(item.dateTaken).atZone(zone))

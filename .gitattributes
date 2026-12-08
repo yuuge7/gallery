@@ -1,0 +1,10 @@
+# Shell scripts must keep LF endings or they fail on Linux (CI) with "bad interpreter".
+* text=auto
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.tflite binary
+*.png binary
+*.jpg binary
+*.webp binary

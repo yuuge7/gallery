@@ -1,0 +1,334 @@
+package dev.yuuge7.gallery.ui.search
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Screenshot
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.search.LabelIndexWorker
+import dev.yuuge7.gallery.data.search.SearchMatcher
+import dev.yuuge7.gallery.data.search.Thing
+import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
+import dev.yuuge7.gallery.ui.common.SelectionTopBar
+import dev.yuuge7.gallery.ui.common.Thumbnail
+import dev.yuuge7.gallery.ui.grid.Grouping
+import dev.yuuge7.gallery.ui.grid.MediaGrid
+import dev.yuuge7.gallery.ui.people.PeopleSection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
+
+@Composable
+fun SearchScreen(navBar: @Composable () -> Unit) {
+    val appState = LocalAppState.current
+    val container = LocalAppContainer.current
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val items by container.media.media.collectAsStateWithLifecycle()
+    val labels by container.searchIndex.labelsById.collectAsStateWithLifecycle()
+    val names by container.people.namesByMedia.collectAsStateWithLifecycle()
+    val things by container.searchIndex.things.collectAsStateWithLifecycle()
+    val indexed by container.searchIndex.indexedCount.collectAsStateWithLifecycle()
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val query = appState.searchQuery
+    var selection by remember { mutableStateOf(emptySet<Long>()) }
+    val gridState = rememberLazyGridState()
+    val matcher = remember { SearchMatcher() }
+
+    // Results also feed the viewer, so it can page through them.
+    val results = remember { MutableStateFlow<List<MediaItem>?>(null) }
+    val resultList by results.collectAsStateWithLifecycle()
+    LaunchedEffect(query, items, labels, names) {
+        if (query.isBlank()) {
+            results.value = null
+            return@LaunchedEffect
+        }
+        delay(150)
+        val all = items.orEmpty()
+        results.value = withContext(Dispatchers.Default) {
+            // People's names count as labels of the photos they are in.
+            val terms = if (names.isEmpty()) labels else (labels.keys + names.keys).associateWith {
+                labels[it].orEmpty() + names[it].orEmpty()
+            }
+            matcher.search(all, query, terms)
+        }
+    }
+
+    val workInfos by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(LabelIndexWorker.WORK_NAME) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val running = workInfos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+    val done = running?.progress?.getInt(LabelIndexWorker.KEY_DONE, 0) ?: 0
+    val total = running?.progress?.getInt(LabelIndexWorker.KEY_TOTAL, 0) ?: 0
+
+    BackHandler(enabled = query.isNotEmpty() && selection.isEmpty()) { appState.searchQuery = "" }
+
+    Scaffold(
+        topBar = {
+            if (selection.isNotEmpty()) {
+                SelectionTopBar(selection.size, onClear = { selection = emptySet() })
+            } else {
+                SearchField(
+                    query = query,
+                    onQueryChange = { appState.searchQuery = it },
+                    onSearch = { focus.clearFocus() },
+                )
+            }
+        },
+        bottomBar = {
+            if (selection.isEmpty()) navBar()
+            else LibrarySelectionBar(resultList.orEmpty().filter { it.id in selection }) { selection = emptySet() }
+        },
+    ) { padding ->
+        val list = resultList
+        when {
+            query.isBlank() -> SearchHome(
+                padding = padding,
+                things = things,
+                indexing = running != null,
+                progress = if (total > 0) done.toFloat() / total else null,
+                indexedCount = indexed,
+                labelingEnabled = settings.labelIndexing,
+                faceGrouping = settings.faceGrouping,
+                onQuery = {
+                    appState.searchQuery = it
+                    focus.clearFocus()
+                },
+            )
+
+            list == null -> Box(Modifier.fillMaxSize())
+
+            list.isEmpty() -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding), contentAlignment = Alignment.Center
+            ) {
+                Text("No results", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            else -> MediaGrid(
+                items = list,
+                columns = 3,
+                grouping = Grouping.Day,
+                state = gridState,
+                selection = selection,
+                onSelectionChange = { selection = it },
+                onOpen = { appState.openViewer(results, list, it) },
+                contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchField(query: String, onQueryChange: (String) -> Unit, onSearch: () -> Unit) {
+    TextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text("Search your photos") },
+        leadingIcon = {
+            if (query.isEmpty()) Icon(Icons.Outlined.Search, null)
+            else IconButton(onClick = { onQueryChange("") }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        },
+        trailingIcon = {
+            if (query.isNotEmpty()) IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Filled.Close, "Clear") }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(28.dp),
+        colors = TextFieldDefaults.colors(
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun SearchHome(
+    padding: PaddingValues,
+    things: List<Thing>,
+    indexing: Boolean,
+    progress: Float?,
+    indexedCount: Int,
+    labelingEnabled: Boolean,
+    faceGrouping: Boolean,
+    onQuery: (String) -> Unit,
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item {
+            PeopleSection(
+                title = "People",
+                emptyHint = if (faceGrouping) "Gallery is finding faces on this device. People will show up here."
+                else "Turn on \"Group similar faces\" in Settings to see people here.",
+            )
+        }
+        item {
+            SectionTitle("Categories")
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CategoryChip(Icons.Outlined.StarBorder, "Favorites", Modifier.weight(1f)) { onQuery("favorites") }
+                    CategoryChip(Icons.Outlined.Videocam, "Videos", Modifier.weight(1f)) { onQuery("videos") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CategoryChip(Icons.Outlined.Screenshot, "Screenshots", Modifier.weight(1f)) { onQuery("screenshots") }
+                    CategoryChip(Icons.Outlined.CameraAlt, "Camera", Modifier.weight(1f)) { onQuery("camera") }
+                }
+            }
+        }
+        item {
+            SectionTitle("Things")
+            when {
+                things.isNotEmpty() -> LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(things, key = { it.label }) { thing -> ThingTile(thing) { onQuery(thing.label) } }
+                }
+                !labelingEnabled -> Hint("Turn on \"Search by what's in photos\" in Settings to find things like dogs, food or beaches.")
+                else -> Hint("Gallery is looking through your photos on this device. Things will appear here soon.")
+            }
+            if (labelingEnabled && indexing) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        "Analyzing photos on this device… ($indexedCount done)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        item {
+            SectionTitle("Try searching for")
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                listOf("A month, like \"june\"", "A year, like \"2023\"", "A folder name", "A file name").forEach {
+                    Text("• $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp),
+    )
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+private fun CategoryChip(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.height(56.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(label, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
+
+@Composable
+private fun ThingTile(thing: Thing, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .width(96.dp)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Thumbnail(
+            thing.cover,
+            Modifier
+                .size(96.dp)
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp)),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(thing.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

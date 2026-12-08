@@ -1,0 +1,347 @@
+package dev.yuuge7.gallery.data
+
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
+import android.content.IntentSender
+import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.MediaStore.MediaColumns
+import android.provider.MediaStore.Files.FileColumns
+import android.util.Log
+import androidx.exifinterface.media.ExifInterface
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class MediaRepository(private val context: Context, scope: CoroutineScope) {
+    private val resolver: ContentResolver = context.contentResolver
+    private val refreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private fun changes(): Flow<Unit> =
+        merge(observe(MediaStore.AUTHORITY_URI), refreshSignal)
+            .onStart { emit(Unit) }
+            .debounce(200)
+
+    /** Every non-trashed photo and video, newest first. Null until the first load finishes. */
+    val media: StateFlow<List<MediaItem>?> = changes()
+        .mapLatest { load(trashed = false) }
+        .filterNotNull()
+        .flowOn(Dispatchers.IO)
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val trash: StateFlow<List<MediaItem>?> = changes()
+        .mapLatest { load(trashed = true)?.sortedBy { it.dateExpires } }
+        .filterNotNull()
+        .flowOn(Dispatchers.IO)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val albums: StateFlow<List<Album>> = media
+        .map { it.orEmpty().toAlbums() }
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    fun refresh() {
+        refreshSignal.tryEmit(Unit)
+    }
+
+    fun observe(source: MediaSource): Flow<List<MediaItem>?> = when (source) {
+        MediaSource.Timeline -> media
+        MediaSource.Trash -> trash
+        is MediaSource.Folder -> media.map { list -> list?.filter { it.bucketId == source.bucketId } }
+        MediaSource.Favorites -> media.map { list -> list?.filter { it.isFavorite } }
+        MediaSource.Videos -> media.map { list -> list?.filter { it.isVideo } }
+        MediaSource.Screenshots -> media.map { list -> list?.filter { it.isScreenshot } }
+        MediaSource.RecentlyAdded -> media.map { list ->
+            list?.sortedWith(compareByDescending<MediaItem> { it.dateAdded }.thenByDescending { it.id })?.take(500)
+        }
+    }
+
+    private fun observe(uri: Uri): Flow<Unit> = callbackFlow {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                trySend(Unit)
+            }
+        }
+        resolver.registerContentObserver(uri, true, observer)
+        awaitClose { resolver.unregisterContentObserver(observer) }
+    }.conflate()
+
+    /** Null when the query failed for a reason other than missing permission; callers keep the last list. */
+    private fun load(trashed: Boolean): List<MediaItem>? {
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
+            )
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, if (trashed) MediaStore.MATCH_ONLY else MediaStore.MATCH_EXCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_EXCLUDE)
+        }
+        val out = ArrayList<MediaItem>()
+        try {
+            resolver.query(FILES_URI, PROJECTION, args, null)?.use { c ->
+                val iId = c.getColumnIndexOrThrow(FileColumns._ID)
+                val iName = c.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME)
+                val iMime = c.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
+                val iTaken = c.getColumnIndexOrThrow(MediaColumns.DATE_TAKEN)
+                val iAdded = c.getColumnIndexOrThrow(MediaColumns.DATE_ADDED)
+                val iModified = c.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
+                val iSize = c.getColumnIndexOrThrow(MediaColumns.SIZE)
+                val iWidth = c.getColumnIndexOrThrow(MediaColumns.WIDTH)
+                val iHeight = c.getColumnIndexOrThrow(MediaColumns.HEIGHT)
+                val iOrientation = c.getColumnIndexOrThrow(MediaColumns.ORIENTATION)
+                val iDuration = c.getColumnIndexOrThrow(MediaColumns.DURATION)
+                val iBucket = c.getColumnIndexOrThrow(MediaColumns.BUCKET_ID)
+                val iBucketName = c.getColumnIndexOrThrow(MediaColumns.BUCKET_DISPLAY_NAME)
+                val iPath = c.getColumnIndexOrThrow(MediaColumns.RELATIVE_PATH)
+                val iFavorite = c.getColumnIndexOrThrow(MediaColumns.IS_FAVORITE)
+                val iType = c.getColumnIndexOrThrow(FileColumns.MEDIA_TYPE)
+                val iExpires = c.getColumnIndexOrThrow(MediaColumns.DATE_EXPIRES)
+                while (c.moveToNext()) {
+                    val added = c.getLong(iAdded)
+                    val modified = c.getLong(iModified)
+                    val taken = c.getLong(iTaken).takeIf { it > 0 }
+                        ?: (modified.takeIf { it > 0 } ?: added) * 1000
+                    out += MediaItem(
+                        id = c.getLong(iId),
+                        displayName = c.getString(iName).orEmpty(),
+                        mimeType = c.getString(iMime).orEmpty(),
+                        dateTaken = taken,
+                        dateAdded = added,
+                        dateModified = modified,
+                        size = c.getLong(iSize),
+                        width = c.getInt(iWidth),
+                        height = c.getInt(iHeight),
+                        orientation = c.getInt(iOrientation),
+                        durationMs = c.getLong(iDuration),
+                        bucketId = c.getLong(iBucket),
+                        bucketName = c.getString(iBucketName) ?: "Internal storage",
+                        relativePath = c.getString(iPath).orEmpty(),
+                        isFavorite = c.getInt(iFavorite) == 1,
+                        isVideo = c.getInt(iType) == FileColumns.MEDIA_TYPE_VIDEO,
+                        dateExpires = c.getLong(iExpires),
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+            // No media permission yet; the permission screen covers this.
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore query failed", e)
+            return null
+        }
+        out.sortWith(compareByDescending<MediaItem> { it.dateTaken }.thenByDescending { it.id })
+        return out
+    }
+
+    // ---- System confirmation requests. Launch the IntentSender; RESULT_OK means applied. ----
+
+    fun trashRequest(items: List<MediaItem>, trash: Boolean): IntentSender =
+        MediaStore.createTrashRequest(resolver, items.map { it.uri }, trash).intentSender
+
+    fun favoriteRequest(items: List<MediaItem>, favorite: Boolean): IntentSender =
+        MediaStore.createFavoriteRequest(resolver, items.map { it.uri }, favorite).intentSender
+
+    fun deleteRequest(items: List<MediaItem>): IntentSender =
+        MediaStore.createDeleteRequest(resolver, items.map { it.uri }).intentSender
+
+    fun writeRequest(items: List<MediaItem>): IntentSender =
+        MediaStore.createWriteRequest(resolver, items.map { it.uri }).intentSender
+
+    // ---- Operations that need write access already granted (see writeRequest). ----
+
+    suspend fun moveTo(items: List<MediaItem>, relativePath: String): Int = withContext(Dispatchers.IO) {
+        var moved = 0
+        for (item in items) {
+            if (!MediaFolders.accepts(relativePath, item.isVideo)) continue
+            val ok = if (MediaFolders.needsCopyToMove(relativePath)) {
+                moveByCopy(item, relativePath)
+            } else {
+                val values = ContentValues().apply { put(MediaColumns.RELATIVE_PATH, relativePath) }
+                runCatching { resolver.update(item.uri, values, null, null) > 0 }
+                    .onFailure { Log.w(TAG, "Move failed for ${item.id}", it) }
+                    .getOrDefault(false)
+            }
+            if (ok) moved++
+        }
+        moved
+    }
+
+    /** Download/ rows belong to the Downloads table, so a photo gets there as a new row plus a delete. */
+    private fun moveByCopy(item: MediaItem, relativePath: String): Boolean {
+        val copy = copyOne(item, relativePath, keepFavorite = true) ?: return false
+        val deleted = runCatching { resolver.delete(item.uri, null, null) > 0 }
+            .onFailure { Log.w(TAG, "Removing original after move failed for ${item.id}", it) }
+            .getOrDefault(false)
+        if (!deleted) runCatching { resolver.delete(copy, null, null) }
+        return deleted
+    }
+
+    suspend fun rename(item: MediaItem, newBaseName: String): Boolean = withContext(Dispatchers.IO) {
+        val name = if (item.extension.isEmpty()) newBaseName else "$newBaseName.${item.extension}"
+        val values = ContentValues().apply { put(MediaColumns.DISPLAY_NAME, name) }
+        runCatching { resolver.update(item.uri, values, null, null) > 0 }.getOrDefault(false)
+    }
+
+    /** Copies need no grant: the app owns the new rows. */
+    suspend fun copyTo(items: List<MediaItem>, relativePath: String): Int = withContext(Dispatchers.IO) {
+        items.count { MediaFolders.accepts(relativePath, it.isVideo) && copyOne(it, relativePath) != null }
+    }
+
+    private fun copyOne(item: MediaItem, relativePath: String, keepFavorite: Boolean = false): Uri? {
+        val values = ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, item.displayName)
+            put(MediaColumns.MIME_TYPE, item.mimeType)
+            put(MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaColumns.DATE_TAKEN, item.dateTaken)
+            if (keepFavorite && item.isFavorite) put(MediaColumns.IS_FAVORITE, 1)
+            put(MediaColumns.IS_PENDING, 1)
+        }
+        val target = runCatching {
+            resolver.insert(MediaFolders.collection(relativePath, item.isVideo), values)
+        }.onFailure { Log.w(TAG, "Copy insert failed for ${item.id}", it) }.getOrNull() ?: return null
+        val ok = runCatching {
+            resolver.openInputStream(item.uri)!!.use { input ->
+                resolver.openOutputStream(target)!!.use { output -> input.copyTo(output) }
+            }
+            publish(target, item.mimeType, item.dateTaken)
+        }.onFailure { Log.w(TAG, "Copy failed for ${item.id}", it) }.isSuccess
+        if (!ok) runCatching { resolver.delete(target, null, null) }
+        return target.takeIf { ok }
+    }
+
+    /** Saves an edited bitmap next to the original, keeping its capture time and camera EXIF. */
+    suspend fun saveEdited(original: MediaItem, bitmap: Bitmap): Uri? = withContext(Dispatchers.IO) {
+        // Next to the original when MediaStore allows a photo there (not e.g. the storage root or Music/).
+        val folder = original.relativePath.takeIf { MediaFolders.accepts(it, isVideo = false) } ?: "Pictures/"
+        val values = ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, "${original.baseName}_edited.jpg")
+            put(MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaColumns.RELATIVE_PATH, folder)
+            put(MediaColumns.DATE_TAKEN, original.dateTaken)
+            put(MediaColumns.IS_PENDING, 1)
+        }
+        val target = resolver.insert(MediaFolders.collection(folder, isVideo = false), values)
+            ?: return@withContext null
+        try {
+            resolver.openOutputStream(target)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            copyExif(original.uri, target)
+            publish(target, "image/jpeg", original.dateTaken)
+            target
+        } catch (e: Exception) {
+            Log.w(TAG, "Saving edited copy failed", e)
+            runCatching { resolver.delete(target, null, null) }
+            null
+        }
+    }
+
+    /**
+     * Makes a pending row visible. Publishing rescans the file and MediaStore takes DATE_TAKEN from its
+     * EXIF (a DATE_TAKEN written by the app is ignored). It trusts an EXIF time without a zone offset only
+     * when it is within a day of the file's mtime, which for a fresh copy is now, so old photos would come
+     * out undated. The time the original is shown with is written with its offset first.
+     */
+    private fun publish(target: Uri, mimeType: String, dateTaken: Long) {
+        if (dateTaken > 0 && mimeType in EXIF_WRITABLE) {
+            runCatching {
+                resolver.openFileDescriptor(target, "rw")!!.use { pfd ->
+                    val exif = ExifInterface(pfd.fileDescriptor)
+                    val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    val readable = original != null && EXIF_DATE_SHAPE.matches(original) &&
+                        exif.hasAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                    if (!readable) {
+                        val at = Instant.ofEpochMilli(dateTaken).atZone(ZoneId.systemDefault())
+                        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, EXIF_DATE.format(at))
+                        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, EXIF_OFFSET.format(at))
+                        exif.saveAttributes()
+                    }
+                }
+            }.onFailure { Log.w(TAG, "Couldn't keep capture time on $target", it) }
+        }
+        resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+    }
+
+    private fun copyExif(from: Uri, to: Uri) {
+        runCatching {
+            val source = resolver.openInputStream(from)!!.use { ExifInterface(it) }
+            resolver.openFileDescriptor(to, "rw")!!.use { pfd ->
+                val target = ExifInterface(pfd.fileDescriptor)
+                for (tag in COPIED_EXIF_TAGS) {
+                    source.getAttribute(tag)?.let { target.setAttribute(tag, it) }
+                }
+                target.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                target.saveAttributes()
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "MediaRepository"
+        private val FILES_URI: Uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+
+        private val PROJECTION = arrayOf(
+            FileColumns._ID,
+            MediaColumns.DISPLAY_NAME,
+            MediaColumns.MIME_TYPE,
+            MediaColumns.DATE_TAKEN,
+            MediaColumns.DATE_ADDED,
+            MediaColumns.DATE_MODIFIED,
+            MediaColumns.SIZE,
+            MediaColumns.WIDTH,
+            MediaColumns.HEIGHT,
+            MediaColumns.ORIENTATION,
+            MediaColumns.DURATION,
+            MediaColumns.BUCKET_ID,
+            MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaColumns.RELATIVE_PATH,
+            MediaColumns.IS_FAVORITE,
+            FileColumns.MEDIA_TYPE,
+            MediaColumns.DATE_EXPIRES,
+        )
+
+        private val EXIF_WRITABLE = setOf("image/jpeg", "image/png", "image/webp")
+        private val EXIF_DATE = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
+        private val EXIF_OFFSET = DateTimeFormatter.ofPattern("xxx")
+        private val EXIF_DATE_SHAPE = Regex("""\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}""")
+
+        private val COPIED_EXIF_TAGS = listOf(
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_DATETIME,
+            ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+            ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_EXPOSURE_TIME,
+            ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_ALTITUDE,
+            ExifInterface.TAG_GPS_ALTITUDE_REF,
+        )
+    }
+}

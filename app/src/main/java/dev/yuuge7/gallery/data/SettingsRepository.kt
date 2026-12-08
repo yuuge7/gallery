@@ -1,0 +1,90 @@
+package dev.yuuge7.gallery.data
+
+import android.content.Context
+import java.io.IOException
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import dev.yuuge7.gallery.ui.grid.GridLevel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+enum class ThemeMode(val label: String) { System("System default"), Light("Light"), Dark("Dark") }
+
+data class Settings(
+    val theme: ThemeMode = ThemeMode.System,
+    val dynamicColor: Boolean = false,
+    val gridLevel: GridLevel = GridLevel.Comfortable,
+    /** Device folders whose items are kept out of the Photos timeline. */
+    val hiddenBuckets: Set<Long> = emptySet(),
+    val labelIndexing: Boolean = true,
+    val faceGrouping: Boolean = true,
+    val showMemories: Boolean = true,
+)
+
+private val Context.dataStore by preferencesDataStore(name = "settings")
+
+class SettingsRepository(private val context: Context, scope: CoroutineScope) {
+    private object Keys {
+        val theme = stringPreferencesKey("theme")
+        val dynamicColor = booleanPreferencesKey("dynamic_color")
+        val gridLevel = stringPreferencesKey("grid_level")
+        val hiddenBuckets = stringSetPreferencesKey("hidden_buckets")
+        val labelIndexing = booleanPreferencesKey("label_indexing")
+        val faceGrouping = booleanPreferencesKey("face_grouping")
+        val showMemories = booleanPreferencesKey("show_memories")
+    }
+
+    /** Null until the stored settings are read for the first time. */
+    private val stored: StateFlow<Settings?> = context.dataStore.data
+        // An unreadable file falls back to defaults instead of killing the app scope.
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { it.toSettings() }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Current settings; defaults until [ready]. */
+    val settings: StateFlow<Settings> = stored
+        .map { it ?: Settings() }
+        .stateIn(scope, SharingStarted.Eagerly, Settings())
+
+    /** True once the stored settings are known, so the UI never shows their defaults first. */
+    val ready: StateFlow<Boolean> = stored
+        .map { it != null }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Settings as stored, without the placeholder defaults emitted before the first read. */
+    val loaded: Flow<Settings> = stored.filterNotNull()
+
+    private fun Preferences.toSettings() = Settings(
+        theme = this[Keys.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.System,
+        dynamicColor = this[Keys.dynamicColor] ?: false,
+        gridLevel = this[Keys.gridLevel]?.let { runCatching { GridLevel.valueOf(it) }.getOrNull() }
+            ?: GridLevel.Comfortable,
+        hiddenBuckets = this[Keys.hiddenBuckets].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+        labelIndexing = this[Keys.labelIndexing] ?: true,
+        faceGrouping = this[Keys.faceGrouping] ?: true,
+        showMemories = this[Keys.showMemories] ?: true,
+    )
+
+    suspend fun setTheme(mode: ThemeMode) = context.dataStore.edit { it[Keys.theme] = mode.name }
+    suspend fun setDynamicColor(on: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = on }
+    suspend fun setGridLevel(level: GridLevel) = context.dataStore.edit { it[Keys.gridLevel] = level.name }
+    suspend fun setLabelIndexing(on: Boolean) = context.dataStore.edit { it[Keys.labelIndexing] = on }
+    suspend fun setFaceGrouping(on: Boolean) = context.dataStore.edit { it[Keys.faceGrouping] = on }
+    suspend fun setShowMemories(on: Boolean) = context.dataStore.edit { it[Keys.showMemories] = on }
+
+    suspend fun setBucketHidden(bucketId: Long, hidden: Boolean) = context.dataStore.edit {
+        val current = it[Keys.hiddenBuckets].orEmpty()
+        it[Keys.hiddenBuckets] = if (hidden) current + bucketId.toString() else current - bucketId.toString()
+    }
+}

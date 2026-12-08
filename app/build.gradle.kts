@@ -1,0 +1,137 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
+}
+
+// Release builds get their version from CI (see .github/workflows/release.yml):
+//   ./gradlew assembleRelease -PappVersionName=1.2.3 -PappVersionCode=1020003
+// Local builds without these fall back to a dev version.
+val appVersionName = providers.gradleProperty("appVersionName").orElse("0.0.0-dev").get()
+val appVersionCode = providers.gradleProperty("appVersionCode").map(String::toInt).orElse(1).get()
+
+// Release signing: environment variables (CI) win over keystore.properties (local, gitignored).
+// Without either, release builds fall back to the debug key so anyone can still build them.
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) file.inputStream().use(::load)
+}
+fun signingValue(env: String, key: String): String? =
+    System.getenv(env)?.takeIf { it.isNotBlank() } ?: keystoreProperties.getProperty(key)
+val releaseStoreFile = signingValue("SIGNING_STORE_FILE", "storeFile")?.let(rootProject::file)?.takeIf { it.isFile }
+
+android {
+    namespace = "dev.yuuge7.gallery"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "dev.yuuge7.gallery"
+        // 30 is the floor for MediaStore trash/favorite/write requests.
+        minSdk = 30
+        targetSdk = 37
+        versionCode = appVersionCode
+        versionName = appVersionName
+        // ML Kit and LiteRT ship native code per ABI; 64-bit ARM phones plus the x86_64 emulator
+        // keep the APK about half the size of shipping all four.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = signingValue("SIGNING_STORE_PASSWORD", "storePassword")
+                keyAlias = signingValue("SIGNING_KEY_ALIAS", "keyAlias")
+                keyPassword = signingValue("SIGNING_KEY_PASSWORD", "keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    androidResources {
+        // Memory-mapped by the interpreter, so it must be stored uncompressed.
+        noCompress += "tflite"
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        optIn.addAll(
+            "androidx.compose.material3.ExperimentalMaterial3Api",
+            "androidx.compose.foundation.ExperimentalFoundationApi",
+            "androidx.compose.foundation.layout.ExperimentalLayoutApi",
+            "androidx.compose.animation.ExperimentalAnimationApi",
+            "kotlinx.coroutines.FlowPreview",
+            "kotlinx.coroutines.ExperimentalCoroutinesApi",
+        )
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.activity.compose)
+
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    debugImplementation(libs.androidx.ui.tooling)
+
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.exifinterface)
+
+    implementation(libs.coil.compose)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+    // Bundled on-device model: no download, no network.
+    implementation(libs.mlkit.image.labeling)
+    implementation(libs.mlkit.face.detection)
+    // Runs the bundled MobileFaceNet face-embedding model (assets/models).
+    implementation(libs.litert)
+
+    testImplementation(libs.junit)
+}

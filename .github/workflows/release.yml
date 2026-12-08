@@ -1,0 +1,149 @@
+# Builds a signed APK and publishes it as a GitHub release:
+#   - on every push to main (patch version bumped: v1.4.2 -> v1.4.3)
+#   - on a pull request into main titled "Gallery vX.Y" (released as vX.Y.<next patch>, marked
+#     as a pre-release; every new commit pushed to that pull request makes another one)
+# Each release gets a new tag and a changelog built from the commit messages since the previous
+# release. Existing tags are never reused, so no release overwrites another.
+#
+# Needs these repository secrets (see README, "Release signing"):
+#   SIGNING_KEYSTORE_BASE64, SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS, SIGNING_KEY_PASSWORD
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, edited, synchronize]
+
+# One release at a time, so two runs can't pick the same version number.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: Gallery
+
+jobs:
+  version:
+    name: Work out version
+    runs-on: ubuntu-latest
+    # Pull requests from forks get no secrets and a read-only token: they can't be released.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    outputs:
+      release: ${{ steps.next.outputs.release }}
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      code: ${{ steps.next.outputs.code }}
+      prerelease: ${{ steps.next.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - id: next
+        name: Pick the next version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_ACTION: ${{ github.event.action }}
+          TITLE_CHANGED: ${{ github.event.changes.title != null }}
+        run: bash .github/scripts/next-version.sh
+
+  release:
+    name: Build and release ${{ needs.version.outputs.tag }}
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      # Pull requests build and tag their own head commit, not GitHub's temporary merge commit.
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Restore signing key
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$SIGNING_KEYSTORE_BASE64" ]]; then
+            echo "::error::Secret SIGNING_KEYSTORE_BASE64 is missing. See README, 'Release signing'."
+            exit 1
+          fi
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Test and build signed APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: >-
+          bash ./gradlew testDebugUnitTest assembleRelease
+          -PappVersionName="$VERSION"
+          -PappVersionCode="${{ needs.version.outputs.code }}"
+
+      - name: Check the APK is signed with the release key
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee signer.txt
+          if grep -q "CN=Android Debug" signer.txt; then
+            echo "::error::Release APK is signed with the debug key."
+            exit 1
+          fi
+
+      - name: Write release notes
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APP_NAME}-${TAG}.apk"
+          bash .github/scripts/changelog.sh "$TAG" "${{ github.repository }}" > CHANGELOG.md
+          {
+            echo
+            echo "### Install"
+            echo
+            echo "Download \`${APP_NAME}-${TAG}.apk\` below. Android 11 or newer."
+            echo
+            echo "SHA-256: \`$(sha256sum "dist/${APP_NAME}-${TAG}.apk" | cut -d' ' -f1)\`"
+          } >> CHANGELOG.md
+          cat CHANGELOG.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "dist/${APP_NAME}-${TAG}.apk" \
+            --target "$TARGET_SHA" \
+            --title "${APP_NAME} ${TAG}" \
+            --notes-file CHANGELOG.md \
+            "${flags[@]}"
+
+      # R8 renames classes; this file turns crash stack traces back into readable ones.
+      # Kept with the run (not public in the release).
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mapping-${{ env.TAG }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore

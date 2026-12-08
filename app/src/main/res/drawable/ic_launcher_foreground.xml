@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original mark: a rounded photo frame with a sun and two hills. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B57D0"
+        android:pathData="M38,32h32a8,8 0,0 1,8 8v28a8,8 0,0 1,-8 8h-32a8,8 0,0 1,-8 -8v-28a8,8 0,0 1,8 -8z" />
+    <group>
+        <clip-path android:pathData="M39,37h30a4,4 0,0 1,4 4v26a4,4 0,0 1,-4 4h-30a4,4 0,0 1,-4 -4v-26a4,4 0,0 1,4 -4z" />
+        <path
+            android:fillColor="#D3E3FD"
+            android:pathData="M30,30h50v50h-50z" />
+        <path
+            android:fillColor="#F9AB00"
+            android:pathData="M62,47m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+        <path
+            android:fillColor="#1E8E3E"
+            android:pathData="M30,72L49,51L64,66L68,62L80,74L80,80L30,80z" />
+        <path
+            android:fillColor="#34A853"
+            android:pathData="M30,70L42,60L56,80L30,80z" />
+    </group>
+</vector>
