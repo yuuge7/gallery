@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,9 +39,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,7 +63,13 @@ import java.time.format.DateTimeFormatter
 
 private const val SLIDE_MS = 5000
 
-/** Full-screen memory reel: auto-advances, tap sides to skip, hold to pause, swipe down to close. */
+/**
+ * Full-screen memory reel: auto-advances, tap sides to skip, hold to pause, swipe down to close.
+ *
+ * Slide timing runs on raw frame times, not on Compose animations: those finish instantly when
+ * the system animation scale is 0 (battery saver, "Remove animations", developer options), which
+ * used to flash through the whole reel in a blink. A slide's clock starts once its photo is shown.
+ */
 @Composable
 fun StoryScreen(memory: Memory, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -68,8 +78,9 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
     var slide by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var dragY by remember { mutableFloatStateOf(0f) }
-    val progress = remember { Animatable(0f) }
-    val reset = remember { booleanArrayOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    // Index of the last slide whose photo finished loading (or failed to).
+    var loaded by remember { mutableIntStateOf(-1) }
 
     BackHandler(onBack = onClose)
 
@@ -79,20 +90,23 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
             i > memory.items.lastIndex -> onClose()
             else -> {
                 index = i
-                reset[0] = true
+                progress = 0f
                 slide++
             }
         }
     }
 
-    LaunchedEffect(slide, paused) {
-        if (reset[0]) {
-            reset[0] = false
-            progress.snapTo(0f)
+    val ready = loaded == index
+    LaunchedEffect(slide, paused, ready) {
+        if (paused || !ready) return@LaunchedEffect
+        val from = progress
+        var start = -1L
+        while (progress < 1f) {
+            withFrameNanos { now ->
+                if (start < 0) start = now
+                progress = (from + (now - start) / 1_000_000f / SLIDE_MS).coerceAtMost(1f)
+            }
         }
-        if (paused) return@LaunchedEffect
-        val remaining = ((1f - progress.value) * SLIDE_MS).toInt().coerceAtLeast(1)
-        progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         show(index + 1)
     }
 
@@ -125,7 +139,7 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
                         when {
                             down.position.x >= size.width / 3 -> show(index + 1)
                             // Back restarts the current slide unless it just began.
-                            progress.value > 0.15f || index == 0 -> show(index)
+                            progress > 0.15f || index == 0 -> show(index)
                             else -> show(index - 1)
                         }
                     }
@@ -140,18 +154,46 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
             val item = memory.items[i]
             // Slow push-in while the slide is up.
             val zoom = remember(i) { Animatable(1f) }
-            LaunchedEffect(i) { zoom.animateTo(1.08f, tween(SLIDE_MS + 800, easing = LinearEasing)) }
-            AsyncImage(
-                model = remember(item.uri) { ImageRequest.Builder(context).data(item.uri).build() },
-                contentDescription = item.displayName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = zoom.value
-                        scaleY = zoom.value
-                    },
-            )
+            LaunchedEffect(i) { zoom.animateTo(1.05f, tween(SLIDE_MS + 800, easing = LinearEasing)) }
+            val model = remember(item.uri) { ImageRequest.Builder(context).data(item.uri).build() }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                // Filling a tall screen with a wide photo would keep only its middle third, so
+                // a photo shaped unlike the screen is shown whole over a blurred copy of itself.
+                val sideways = item.orientation == 90 || item.orientation == 270
+                val w = if (sideways) item.height else item.width
+                val h = if (sideways) item.width else item.height
+                val screen = maxWidth / maxHeight
+                val fill = w <= 0 || h <= 0 || (w.toFloat() / h / screen) in 0.8f..1.25f
+                if (!fill) {
+                    AsyncImage(
+                        model = model,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(40.dp)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(Color.Black.copy(alpha = 0.45f))
+                            },
+                    )
+                }
+                AsyncImage(
+                    model = model,
+                    contentDescription = item.displayName,
+                    contentScale = if (fill) ContentScale.Crop else ContentScale.Fit,
+                    // Only the slide on screen counts: a fading-out slide finishing late must not
+                    // overwrite it, or the reel would wait forever.
+                    onSuccess = { if (i == index) loaded = i },
+                    onError = { if (i == index) loaded = i },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoom.value
+                            scaleY = zoom.value
+                        },
+                )
+            }
         }
         Box(
             Modifier
@@ -170,7 +212,7 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
                         progress = {
                             when {
                                 i < index -> 1f
-                                i == index -> progress.value
+                                i == index -> progress
                                 else -> 0f
                             }
                         },

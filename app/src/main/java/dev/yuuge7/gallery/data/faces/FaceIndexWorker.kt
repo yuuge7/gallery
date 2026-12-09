@@ -8,7 +8,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -35,6 +37,11 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         var embedder: FaceEmbedder? = null
         try {
             // Photos taken while a pass runs are picked up by the next pass, not left for the next launch.
+            // Detection got better: look at every photo again (kept faces keep their person).
+            if ((dao.meta(KEY_DETECTION) ?: 0L) < DETECTION_VERSION) {
+                dao.invalidateIndexed()
+                dao.setMeta(FaceMetaEntity(KEY_DETECTION, DETECTION_VERSION))
+            }
             repeat(MAX_PASSES) {
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
@@ -60,7 +67,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     val faces = runCatching { detect(item, d, e) }.getOrDefault(emptyList())
                     dao.replace(item.id, item.dateModified, faces)
                     // Group as we go so People fills in while indexing runs.
-                    if (i % 25 == 24) cluster(dao)
+                    if (i % 25 == 24) cluster(dao, unclear = false)
                     if (i % 5 == 0) setProgress(workDataOf(KEY_DONE to i, KEY_TOTAL to todo.size))
                 }
                 cluster(dao)
@@ -76,7 +83,8 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .setMinFaceSize(0.08f)
+            // Small enough for faces in group photos; MIN_FACE_PX still drops ones too small to recognize.
+            .setMinFaceSize(0.04f)
             .build()
     )
 
@@ -88,10 +96,12 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val faces = detector.process(InputImage.fromBitmap(bitmap, 0)).await()
                 .filter { it.boundingBox.width() >= MIN_FACE_PX && abs(it.headEulerAngleY) <= MAX_YAW }
                 .sortedByDescending { it.boundingBox.width() }
+                .let(::dropNested)
                 .take(MAX_FACES)
             if (faces.isEmpty()) return emptyList()
             val crops = faces.map { FaceEmbedder.alignedCrop(bitmap, it) }
             val embeddings = crops.chunked(2).flatMap { embedder.embed(it[0], it.getOrNull(1)) }
+            val sharpness = crops.map(FaceEmbedder::sharpness)
             crops.forEach { it.recycle() }
             return faces.mapIndexed { i, face ->
                 val box = face.boundingBox
@@ -102,11 +112,29 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     right = (box.right / w).coerceIn(0f, 1f),
                     bottom = (box.bottom / h).coerceIn(0f, 1f),
                     embedding = Embeddings.toBytes(embeddings[i]),
+                    sharpness = sharpness[i],
                 )
             }
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /**
+     * ML Kit sometimes reports one big face twice, as a box inside another box. Both crops align
+     * to the same landmarks, so they would be "two people" with identical faces. Keeps the larger.
+     */
+    private fun dropNested(faces: List<Face>): List<Face> {
+        val kept = ArrayList<Face>()
+        for (f in faces) {
+            val b = f.boundingBox
+            val inside = kept.any { k ->
+                val o = Rect(k.boundingBox)
+                o.intersect(b) && o.width().toLong() * o.height() >= 0.5 * b.width().toLong() * b.height()
+            }
+            if (!inside) kept += f
+        }
+        return kept
     }
 
     companion object {
@@ -134,36 +162,104 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val lock = Mutex()
 
         /** Assigns ungrouped faces to people, then merges people that turned out to be the same. */
-        suspend fun cluster(dao: FaceDao) = lock.withLock { clusterLocked(dao) }
+        suspend fun cluster(dao: FaceDao, unclear: Boolean = true) = lock.withLock { clusterLocked(dao, unclear) }
 
-        internal suspend fun clusterLocked(dao: FaceDao) {
-            val clusters = dao.people()
-                .map { Cluster(it.id, it.name != null, Embeddings.fromBytes(it.centroid), it.faceCount) }
-                .toMutableList()
-            val changed = LinkedHashSet<Cluster>()
-            for (face in dao.unassignedFaces()) {
-                val e = Embeddings.fromBytes(face.embedding)
-                val hit = FaceClustering.nearest(clusters, e)
-                if (hit != null && hit.second >= FaceClustering.ASSIGN) {
-                    hit.first.add(e)
-                    changed += hit.first
-                    dao.assign(face.id, hit.first.id)
-                } else {
-                    val id = dao.insertPerson(
-                        PersonEntity(centroid = Embeddings.toBytes(e), faceCount = 1, coverFaceId = face.id)
-                    )
-                    clusters += Cluster(id, false, e, 1)
-                    dao.assign(face.id, id)
+        /** Bump when detection changes enough that every photo should be scanned again. */
+        const val DETECTION_VERSION = 2L
+        private const val KEY_DETECTION = "detection_version"
+
+        /** Bump when grouping changes enough that existing groups should be redone. */
+        const val GROUPING_VERSION = 5L
+        private const val KEY_GROUPING = "grouping_version"
+
+        /**
+         * [unclear] = false skips blurry faces still waiting for a person: they rarely fit anyone
+         * and re-scoring them against everyone every 25 photos adds up; the end of a pass does it.
+         */
+        internal suspend fun clusterLocked(dao: FaceDao, unclear: Boolean = true) {
+            // Regroup once a pending re-scan is through, so it sees how sharp every face is.
+            if ((dao.meta(KEY_GROUPING) ?: 0L) < GROUPING_VERSION && dao.pendingRescans() == 0) {
+                regroupLocked(dao)
+                dao.setMeta(FaceMetaEntity(KEY_GROUPING, GROUPING_VERSION))
+                return
+            }
+            val faces = dao.allFaces()
+            val rejected = rejections(dao)
+            val byId = HashMap<Long, Group>()
+            val groups = dao.people().mapTo(ArrayList()) { p ->
+                Group(p.id, p.name != null, FaceEmbedder.DIM).also { byId[p.id] = it }
+            }
+            val unassigned = ArrayList<FaceVec>()
+            for (f in faces) {
+                val v = FaceVec(f.id, f.mediaId, Embeddings.fromBytes(f.embedding), FaceQuality.isClear(f.sharpness), framed = f.framed)
+                val g = f.personId?.let(byId::get)
+                if (g != null) g.add(v) else if (unclear || v.clear) unassigned += v
+            }
+            var temp = -1L
+            val changed = HashSet<Group>(FaceGrouping.assign(groups, unassigned, rejected) { temp-- })
+            val merges = FaceGrouping.planMerges(groups, rejected, focus = changed)
+            val gone = merges.mapTo(HashSet()) { it.first }
+            merges.forEach { (_, into) -> changed += into }
+            // "Not this person" answers about a person merged away now apply to who they joined.
+            val moved = merges.filter { (from, into) -> from.id > 0 && into.id > 0 }.map { (from, into) -> from.id to into.id }
+            write(dao, groups.filter { it !in gone && it in changed }, gone.filter { it.id > 0 }.map { it.id }, false, moved)
+        }
+
+        /**
+         * Groups every face again from scratch, then lets each new group continue the old person
+         * it overlaps most, so names and hidden flags stay with the right faces.
+         */
+        private suspend fun regroupLocked(dao: FaceDao) {
+            val faces = dao.allFaces()
+            val rejected = rejections(dao)
+            val old = dao.people().associateBy { it.id }
+            val oldPersonOf = faces.mapNotNull { f -> f.personId?.let { f.id to it } }.toMap()
+            val named = old.values.filter { it.name != null }.mapTo(HashSet()) { it.id }
+            val vecs = faces.map {
+                val owner = it.personId?.takeIf { p -> p in named } ?: 0L
+                FaceVec(it.id, it.mediaId, Embeddings.fromBytes(it.embedding), FaceQuality.isClear(it.sharpness), owner, it.framed)
+            }
+            val groups = FaceGrouping.groupAll(vecs).toMutableList()
+            val preferred = old.values.filter { it.name != null || it.hidden }.mapTo(HashSet()) { it.id }
+            val heirs = FaceGrouping.inherit(groups, oldPersonOf, rejected, preferred)
+            val fresh = groups.mapIndexed { i, g ->
+                val personId = heirs[i]
+                Group(personId ?: -(i + 1L), personId?.let { old[it]?.name } != null, FaceEmbedder.DIM).also { n ->
+                    g.members.forEach(n::add)
+                }
+            }.toMutableList()
+            // A face the user took away from a person stays away, even if it regroups with them.
+            val strays = ArrayList<FaceVec>()
+            for (g in fresh) {
+                val out = g.members.filter { g.id in rejected[it.id].orEmpty() }
+                if (out.isNotEmpty()) {
+                    val keep = g.members.filter { it !in out }
+                    g.clear()
+                    keep.forEach(g::add)
+                    strays += out
                 }
             }
-            for ((from, into) in FaceClustering.planMerges(clusters)) {
-                dao.merge(from.id, into.id)
-                changed -= from
-                changed += into
-            }
-            changed.forEach { dao.updateCentroid(it.id, Embeddings.toBytes(it.centroid), it.count) }
-            dao.deleteEmptyPeople()
-            dao.fixCovers()
+            fresh.removeAll { it.count == 0 }
+            var temp = -(groups.size + 1L)
+            FaceGrouping.assign(fresh, strays, rejected) { temp-- }
+            val kept = fresh.mapNotNullTo(HashSet()) { g -> g.id.takeIf { it > 0 } }
+            write(dao, fresh, old.keys.filter { it !in kept }, true)
+        }
+
+        private suspend fun rejections(dao: FaceDao): Map<Long, Set<Long>> =
+            dao.rejections().groupBy({ it.faceId }, { it.personId }).mapValues { it.value.toSet() }
+
+        /** Saves [groups] (new ones get a row) and removes [deleted] people, in one transaction. */
+        private suspend fun write(
+            dao: FaceDao,
+            groups: List<Group>,
+            deleted: List<Long>,
+            unassignFirst: Boolean,
+            moved: List<Pair<Long, Long>> = emptyList(),
+        ) {
+            val live = groups.filter { it.count > 0 }
+            val writes = live.map { g -> GroupWrite(g.id, g.members.map { it.id }, Embeddings.toBytes(g.centroid), g.cover()?.id) }
+            dao.applyGrouping(writes, deleted, unassignFirst, moved).forEachIndexed { i, id -> live[i].id = id }
         }
     }
 }

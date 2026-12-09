@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** People found by face grouping, and the edits the user can make to them. */
 class People(private val dao: FaceDao, private val media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
@@ -38,6 +39,26 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
             items?.filter { it.id in set }
         }.flowOn(Dispatchers.Default)
 
+    /**
+     * Others who may be the same person as [personId], most alike first, for "Same person as…".
+     * Includes people too small for the People lists: they are often the missing photos.
+     */
+    suspend fun likelySame(personId: Long, limit: Int = 30): List<PersonRow> = withContext(Dispatchers.Default) {
+        val centroids = dao.people().associate { it.id to Embeddings.fromBytes(it.centroid) }
+        val mine = centroids[personId] ?: return@withContext emptyList()
+        all.value.asSequence()
+            .filter { it.id != personId && !it.hidden && it.photoCount >= 2 }
+            .mapNotNull { p -> centroids[p.id]?.let { p to Embeddings.cosine(mine, it) } }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+            .toList()
+    }
+
+    /** People found in one photo, left to right. */
+    fun inPhoto(mediaId: Long): Flow<List<PersonRow>> =
+        dao.observePeopleIn(mediaId, MIN_PHOTOS).map { rows -> rows.distinctBy { it.id } }
+
     fun person(personId: Long): Flow<PersonRow?> = all.map { list -> list.firstOrNull { it.id == personId } }
 
     private val lock get() = FaceIndexWorker.lock
@@ -60,17 +81,20 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
         }
     }
 
-    /** "Not this person": these photos stop counting for [personId]. */
+    /**
+     * "Not this person": these photos stop counting for [personId]. Their faces are grouped
+     * again right away, so they can land with the person they really show (never this one).
+     */
     suspend fun exclude(personId: Long, mediaIds: List<Long>) = lock.withLock {
-        mediaIds.chunked(500).forEach { dao.exclude(personId, it) }
+        dao.reject(personId, mediaIds)
         recompute(personId)
-        dao.deleteEmptyPeople()
+        withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
     }
 
     /** Forgets all groups and names, then regroups the faces already found. */
     suspend fun reset() = lock.withLock {
         dao.resetPeople()
-        FaceIndexWorker.clusterLocked(dao)
+        withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
     }
 
     private suspend fun recompute(personId: Long) {
@@ -83,6 +107,6 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
     }
 
     companion object {
-        const val MIN_PHOTOS = 2
+        const val MIN_PHOTOS = 5
     }
 }

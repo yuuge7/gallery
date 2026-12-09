@@ -10,9 +10,14 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
 import dev.yuuge7.gallery.data.faces.FaceDao
 import dev.yuuge7.gallery.data.faces.FaceEntity
 import dev.yuuge7.gallery.data.faces.FaceIndexedEntity
+import dev.yuuge7.gallery.data.faces.FaceMetaEntity
+import dev.yuuge7.gallery.data.faces.FaceRejectionEntity
 import dev.yuuge7.gallery.data.faces.PersonEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -73,12 +78,36 @@ abstract class LabelDao {
         FaceEntity::class,
         PersonEntity::class,
         FaceIndexedEntity::class,
+        FaceRejectionEntity::class,
+        FaceMetaEntity::class,
     ],
-    // Derived data only (re-indexable), so schema changes rebuild it instead of migrating.
-    version = 2,
+    // Mostly derived data (re-indexable), but people's names, hidden flags and "not this person"
+    // answers are the user's: migrate when possible, rebuild only when no migration exists.
+    version = 3,
     exportSchema = false,
 )
 abstract class SearchDatabase : RoomDatabase() {
     abstract fun labelDao(): LabelDao
     abstract fun faceDao(): FaceDao
+
+    companion object {
+        /** "Not this person" moves from a per-face flag to its own table, so the face can find its real person. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `face_rejections` (`faceId` INTEGER NOT NULL, `personId` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`faceId`, `personId`))"
+                )
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `face_meta` (`key` TEXT NOT NULL, `value` INTEGER NOT NULL, PRIMARY KEY(`key`))"
+                )
+                connection.execSQL(
+                    "INSERT OR IGNORE INTO face_rejections (faceId, personId) " +
+                        "SELECT id, personId FROM faces WHERE excluded = 1 AND personId IS NOT NULL"
+                )
+                connection.execSQL("UPDATE faces SET personId = NULL, excluded = 0 WHERE excluded = 1")
+                connection.execSQL("ALTER TABLE faces ADD COLUMN `sharpness` REAL NOT NULL DEFAULT -1")
+            }
+        }
+    }
 }

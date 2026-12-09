@@ -16,7 +16,7 @@ import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.data.Memory
 import kotlinx.coroutines.flow.Flow
 
-enum class Tab { Photos, Collections, Search }
+enum class Tab { Photos, Collections, People, Search }
 
 sealed interface Route {
     data class Album(val source: MediaSource) : Route

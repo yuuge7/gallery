@@ -63,11 +63,14 @@ class FaceThumbFetcher(
             .loadThumbnail(data.uri, android.util.Size(FACE_SOURCE_PX, FACE_SOURCE_PX), null)
         val w = src.width.toFloat()
         val h = src.height.toFloat()
-        // A loose square around the face, like a portrait.
-        val side = (maxOf((data.right - data.left) * w, (data.bottom - data.top) * h) * 1.6f)
-            .coerceAtMost(minOf(w, h)).coerceAtLeast(1f)
+        // A loose square around the face, like a portrait. Near an edge the square shrinks
+        // (down to the face itself) rather than sliding over, so the face stays centred.
+        val face = maxOf((data.right - data.left) * w, (data.bottom - data.top) * h)
         val cx = (data.left + data.right) / 2 * w
         val cy = (data.top + data.bottom) / 2 * h
+        val room = 2 * minOf(cx, w - cx, cy, h - cy)
+        val side = minOf(face * 1.6f, maxOf(room, face))
+            .coerceAtMost(minOf(w, h)).coerceAtLeast(1f)
         val x = (cx - side / 2).coerceIn(0f, w - side).toInt()
         val y = (cy - side / 2).coerceIn(0f, h - side).toInt()
         val s = side.toInt().coerceAtMost(minOf(src.width - x, src.height - y)).coerceAtLeast(1)

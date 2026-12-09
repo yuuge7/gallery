@@ -10,12 +10,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Icon
@@ -66,7 +66,7 @@ fun SelectionBottomBar(actions: List<BarAction>) {
             actions.forEach { action ->
                 Column(
                     Modifier
-                        .width(80.dp)
+                        .weight(1f)
                         .clickable(onClick = action.onClick)
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -80,7 +80,7 @@ fun SelectionBottomBar(actions: List<BarAction>) {
     }
 }
 
-/** Share / Favorite / Add to folder / Delete for a selection in any library grid. */
+/** Share / Favorite / Add to folder / Zip / Delete for a selection in any library grid. */
 @Composable
 fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
     val actions = LocalMediaActions.current
@@ -94,6 +94,7 @@ fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
                 actions.setFavorite(selected, !allFavorite, onDone)
             },
             BarAction(Icons.Outlined.AddToPhotos, "Add to") { picker = true },
+            BarAction(Icons.Outlined.FolderZip, "Zip") { actions.archive(selected, onDone) },
             BarAction(Icons.Outlined.Delete, "Delete") { actions.trash(selected, onDone) },
         )
     )

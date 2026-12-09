@@ -1,12 +1,17 @@
 package dev.yuuge7.gallery.ui.common
 
+import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -20,13 +25,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import dev.yuuge7.gallery.data.ArchiveWorker
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal class Pending {
     var onApproved: (suspend () -> Unit)? = null
+    var archive: List<MediaItem>? = null
+    var archiveDone: (() -> Unit)? = null
 }
 
 /**
@@ -40,6 +53,8 @@ class MediaActions internal constructor(
     private val snackbar: SnackbarHostState,
     private val launcher: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>,
     private val pending: Pending,
+    private val zipLauncher: ManagedActivityResultLauncher<String, Uri?>,
+    private val notifyLauncher: ManagedActivityResultLauncher<String, Boolean>,
 ) {
     private fun plural(n: Int, one: String, many: String) = if (n == 1) one else "$n $many"
 
@@ -155,6 +170,78 @@ class MediaActions internal constructor(
         }
     }
 
+    /**
+     * Zip the selection into a file the user picks (the save dialog opens in Download).
+     * The selection stays until a place is chosen, so backing out of the dialog loses nothing.
+     */
+    fun archive(items: List<MediaItem>, onDone: () -> Unit = {}) {
+        if (items.isEmpty()) return
+        pending.archive = items
+        pending.archiveDone = onDone
+        // Progress shows in a notification too, so the user can leave the app during big zips.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !ArchiveWorker.canNotify(context)) {
+            notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            pickArchiveTarget()
+        }
+    }
+
+    internal fun pickArchiveTarget() {
+        val items = pending.archive ?: return
+        try {
+            zipLauncher.launch(ArchiveWorker.suggestedName(items))
+        } catch (e: ActivityNotFoundException) {
+            pending.archive = null
+            message("No app can save files on this device")
+        }
+    }
+
+    internal fun startArchive(target: Uri?) {
+        val items = pending.archive
+        val onDone = pending.archiveDone
+        pending.archive = null
+        pending.archiveDone = null
+        if (target == null) return
+        if (items == null) {
+            // The app was closed while the save dialog was open: what was selected is gone, but
+            // the dialog already created an empty file. Remove it rather than leave a 0-byte zip.
+            scope.launch(Dispatchers.IO) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
+            }
+            message("Zip cancelled: select the photos again")
+            return
+        }
+        val name = displayName(target) ?: ArchiveWorker.suggestedName(items)
+        val id = ArchiveWorker.enqueue(context, target, name, items)
+        onDone?.invoke()
+        scope.launch {
+            val info = WorkManager.getInstance(context).getWorkInfoByIdFlow(id)
+                .filterNotNull()
+                .first { it.state.isFinished }
+            when (info.state) {
+                WorkInfo.State.SUCCEEDED -> {
+                    val done = info.outputData.getInt(ArchiveWorker.KEY_WRITTEN, 0)
+                    val total = info.outputData.getInt(ArchiveWorker.KEY_COUNT, 0)
+                    snackbar.showSnackbar(
+                        if (done == total) "Saved ${plural(total, "1 item", "items")} to $name"
+                        else "Saved $done of $total items to $name. Some couldn't be read.",
+                        duration = SnackbarDuration.Long,
+                    )
+                }
+                WorkInfo.State.FAILED -> snackbar.showSnackbar(
+                    info.outputData.getString(ArchiveWorker.KEY_ERROR) ?: "Couldn't create the zip file"
+                )
+                else -> snackbar.showSnackbar("Zip cancelled")
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull()
+
     fun message(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
     }
@@ -179,5 +266,19 @@ fun rememberMediaActions(repo: MediaRepository, snackbar: SnackbarHostState): Me
         pending.onApproved = null
         if (result.resultCode == Activity.RESULT_OK && action != null) scope.launch { action() }
     }
-    return remember(launcher) { MediaActions(context, repo, scope, snackbar, launcher, pending) }
+    val holder = remember { arrayOfNulls<MediaActions>(1) }
+    val zipLauncher = rememberLauncherForActivityResult(CreateZipDocument()) { holder[0]?.startArchive(it) }
+    // Granted or not, go on to the save dialog: the zip works without notifications.
+    val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        holder[0]?.pickArchiveTarget()
+    }
+    return remember(launcher, zipLauncher, notifyLauncher) {
+        MediaActions(context, repo, scope, snackbar, launcher, pending, zipLauncher, notifyLauncher).also { holder[0] = it }
+    }
+}
+
+/** "Save as" for a zip file, opening in the Download folder. */
+private class CreateZipDocument : ActivityResultContracts.CreateDocument("application/zip") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).putExtra(DocumentsContract.EXTRA_INITIAL_URI, ArchiveWorker.DOWNLOADS)
 }

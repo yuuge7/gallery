@@ -81,6 +81,13 @@ class FaceEmbedder(context: Context) : Closeable {
             return listOf(eyes[0], eyes[1], nose, mouth[0], mouth[1])
         }
 
+        /** [FaceQuality.sharpness] of an aligned crop. */
+        fun sharpness(crop: Bitmap): Float {
+            val px = IntArray(crop.width * crop.height)
+            crop.getPixels(px, 0, crop.width, 0, 0, crop.width, crop.height)
+            return FaceQuality.sharpness(px, crop.width, crop.height)
+        }
+
         /** Warps the face onto the recognizer's 112×112 landmark template (box crop as fallback). */
         fun alignedCrop(source: Bitmap, face: Face): Bitmap {
             val out = createBitmap(SIZE, SIZE)

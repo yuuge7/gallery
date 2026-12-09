@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,6 +77,18 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
     val memories by produceState(emptyList<Memory>(), list, settings.showMemories) {
         value = if (list == null || !settings.showMemories) emptyList()
         else withContext(Dispatchers.Default) { Memories.build(list, LocalDate.now()) }
+    }
+
+    // Memories are built after the grid first shows. The grid keeps its first item ("Today")
+    // pinned when the row is inserted above it, which left the row hidden off the top until the
+    // user happened to scroll up. If the grid was at the very top, reveal the row. (Below the
+    // partial-access banner the row is inserted under the pinned banner, so it shows anyway.)
+    val hasMemories = memories.isNotEmpty()
+    LaunchedEffect(hasMemories) {
+        val grid = appState.photosGrid
+        if (hasMemories && !partialAccess && grid.firstVisibleItemIndex == 1 && grid.firstVisibleItemScrollOffset == 0) {
+            grid.scrollToItem(0)
+        }
     }
 
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()

@@ -23,9 +23,66 @@ class FaceEntity(
     /** L2-normalized 128-float embedding, little-endian. */
     val embedding: ByteArray,
     val personId: Long? = null,
-    /** The user said this face is not the person it was grouped with. */
+    /** Legacy "not this person" flag (schema 2). Since schema 3 that lives in [FaceRejectionEntity]. */
     val excluded: Boolean = false,
+    /** Detail in the aligned face crop (see [FaceQuality]); -1 when not measured (older scans). */
+    @ColumnInfo(defaultValue = "-1") val sharpness: Float = -1f,
 )
+
+/** The user said this face is not this person; it may still belong to someone else. */
+@Entity(tableName = "face_rejections", primaryKeys = ["faceId", "personId"])
+class FaceRejectionEntity(val faceId: Long, val personId: Long)
+
+/** Small key/value table for face grouping state, e.g. which grouping version made the groups. */
+@Entity(tableName = "face_meta")
+class FaceMetaEntity(@PrimaryKey val key: String, val value: Long)
+
+object FaceBoxes {
+    fun iou(a: FaceEntity, b: FaceEntity): Float {
+        val w = minOf(a.right, b.right) - maxOf(a.left, b.left)
+        val h = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+        if (w <= 0f || h <= 0f) return 0f
+        val inter = w * h
+        val union = (a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - inter
+        return if (union <= 0f) 0f else inter / union
+    }
+
+    /** For each new face, the old face at the same spot (IoU ≥ 0.4), each old face used once. */
+    fun match(old: List<FaceEntity>, new: List<FaceEntity>): Map<Int, FaceEntity> {
+        val pairs = ArrayList<Triple<Int, Int, Float>>()
+        for (i in new.indices) for (j in old.indices) {
+            val v = iou(new[i], old[j])
+            if (v >= 0.4f) pairs += Triple(i, j, v)
+        }
+        pairs.sortByDescending { it.third }
+        val result = HashMap<Int, FaceEntity>()
+        val used = HashSet<Int>()
+        for ((i, j) in pairs) if (i !in result && j !in used) {
+            result[i] = old[j]
+            used += j
+        }
+        return result
+    }
+}
+
+/** What grouping reads of a face. */
+class FaceRow(
+    val id: Long,
+    val mediaId: Long,
+    val personId: Long?,
+    val embedding: ByteArray,
+    val sharpness: Float,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    /** The whole face is in the photo, not cut by an edge. */
+    val framed: Boolean get() = left > 0.01f && top > 0.01f && right < 0.99f && bottom < 0.99f
+}
+
+/** One person's faces after grouping; [personId] ≤ 0 means a new person. */
+class GroupWrite(val personId: Long, val faceIds: List<Long>, val centroid: ByteArray, val coverFaceId: Long? = null)
 
 @Entity(tableName = "people")
 class PersonEntity(
@@ -79,6 +136,19 @@ abstract class FaceDao {
     )
     abstract fun observeNamedMedia(): Flow<List<NamedMedia>>
 
+    /** The people in one photo, left to right; each drawn with their face from this photo. */
+    @Query(
+        """
+        SELECT p.id, p.name, p.hidden, 0 AS photoCount,
+          f.mediaId AS coverMediaId, f.`left`, f.top, f.`right`, f.bottom
+        FROM faces f JOIN people p ON p.id = f.personId
+        WHERE f.mediaId = :mediaId AND f.excluded = 0 AND p.hidden = 0
+          AND (SELECT COUNT(DISTINCT g.mediaId) FROM faces g WHERE g.personId = p.id AND g.excluded = 0) >= :minPhotos
+        ORDER BY f.`left`
+        """
+    )
+    abstract fun observePeopleIn(mediaId: Long, minPhotos: Int): Flow<List<PersonRow>>
+
     @Query("SELECT COUNT(*) FROM face_indexed")
     abstract fun observeIndexedCount(): Flow<Int>
 
@@ -94,11 +164,80 @@ abstract class FaceDao {
     @Query("SELECT * FROM people")
     abstract suspend fun people(): List<PersonEntity>
 
-    @Insert
-    abstract suspend fun insertPerson(person: PersonEntity): Long
+    @Query("SELECT id, mediaId, personId, embedding, sharpness, `left`, top, `right`, bottom FROM faces WHERE excluded = 0 ORDER BY id")
+    abstract suspend fun allFaces(): List<FaceRow>
+
+    @Query("SELECT * FROM face_rejections")
+    abstract suspend fun rejections(): List<FaceRejectionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertRejections(rows: List<FaceRejectionEntity>)
+
+    @Query("SELECT id FROM faces WHERE personId = :personId AND mediaId IN (:mediaIds)")
+    protected abstract suspend fun facesIn(personId: Long, mediaIds: List<Long>): List<Long>
+
+    @Query("UPDATE faces SET personId = NULL WHERE id IN (:faceIds)")
+    protected abstract suspend fun unassign(faceIds: List<Long>)
+
+    @Query("UPDATE faces SET personId = :personId WHERE id IN (:faceIds)")
+    protected abstract suspend fun setPerson(faceIds: List<Long>, personId: Long)
+
+    @Query("UPDATE OR IGNORE face_rejections SET personId = :into WHERE personId = :from")
+    protected abstract suspend fun moveRejections(from: Long, into: Long)
+
+    @Query(
+        """
+        DELETE FROM face_rejections WHERE faceId NOT IN (SELECT id FROM faces)
+          OR personId NOT IN (SELECT id FROM people)
+        """
+    )
+    abstract suspend fun deleteStaleRejections()
+
+    @Query("DELETE FROM face_rejections")
+    protected abstract suspend fun deleteAllRejections()
+
+    @Query("SELECT value FROM face_meta WHERE `key` = :key")
+    abstract suspend fun meta(key: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun setMeta(row: FaceMetaEntity)
+
+    @Query("UPDATE faces SET personId = NULL")
+    protected abstract suspend fun unassignAllFaces()
+
+    /**
+     * Writes a grouping in one transaction, so People never shows a half-done regroup.
+     * A write with [GroupWrite.personId] ≤ 0 creates a person. Returns the person id of each write.
+     */
+    @Transaction
+    open suspend fun applyGrouping(
+        writes: List<GroupWrite>,
+        deleted: Collection<Long>,
+        unassignFirst: Boolean,
+        movedRejections: List<Pair<Long, Long>> = emptyList(),
+    ): List<Long> {
+        if (unassignFirst) unassignAllFaces()
+        movedRejections.forEach { (from, into) -> moveRejections(from, into) }
+        val ids = writes.map { w ->
+            val id = if (w.personId > 0) {
+                updateCentroid(w.personId, w.centroid, w.faceIds.size)
+                w.personId
+            } else {
+                insertPerson(PersonEntity(centroid = w.centroid, faceCount = w.faceIds.size))
+            }
+            w.faceIds.chunked(500).forEach { setPerson(it, id) }
+            w.coverFaceId?.let { setCover(id, it) }
+            id
+        }
+        deleted.chunked(500).forEach { deletePeople(it) }
+        deleteEmptyPeople()
+        deleteStaleRejections()
+        fixCovers()
+        return ids
+    }
 
     @Insert
-    protected abstract suspend fun insertFaces(faces: List<FaceEntity>)
+    abstract suspend fun insertPerson(person: PersonEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun insertIndexed(entity: FaceIndexedEntity)
@@ -133,8 +272,20 @@ abstract class FaceDao {
     @Query("DELETE FROM people WHERE id = :personId")
     protected abstract suspend fun deletePerson(personId: Long)
 
-    @Query("UPDATE faces SET excluded = 1 WHERE personId = :personId AND mediaId IN (:mediaIds)")
-    abstract suspend fun exclude(personId: Long, mediaIds: List<Long>)
+    /**
+     * "Not this person" for the faces of [personId] in these photos: they leave the person and
+     * remember not to come back, so grouping can place them with whoever they really are.
+     */
+    @Transaction
+    open suspend fun reject(personId: Long, mediaIds: List<Long>) {
+        mediaIds.chunked(500).forEach { chunk ->
+            val faces = facesIn(personId, chunk)
+            if (faces.isNotEmpty()) {
+                insertRejections(faces.map { FaceRejectionEntity(it, personId) })
+                unassign(faces)
+            }
+        }
+    }
 
     @Query("DELETE FROM people WHERE id NOT IN (SELECT DISTINCT personId FROM faces WHERE personId IS NOT NULL AND excluded = 0)")
     abstract suspend fun deleteEmptyPeople()
@@ -149,16 +300,56 @@ abstract class FaceDao {
     )
     abstract suspend fun fixCovers()
 
+    @Query("UPDATE people SET coverFaceId = :faceId WHERE id = :personId")
+    protected abstract suspend fun setCover(personId: Long, faceId: Long)
+
     @Query("UPDATE faces SET personId = NULL, excluded = 0")
     protected abstract suspend fun unassignAll()
 
     @Query("DELETE FROM people")
     protected abstract suspend fun deleteAllPeople()
 
+    @Query("SELECT * FROM faces WHERE mediaId = :mediaId")
+    protected abstract suspend fun facesOfMedia(mediaId: Long): List<FaceEntity>
+
+    @Query("SELECT * FROM face_rejections WHERE faceId IN (:faceIds)")
+    protected abstract suspend fun rejectionsOf(faceIds: List<Long>): List<FaceRejectionEntity>
+
+    @Insert
+    protected abstract suspend fun insertFacesReturningIds(faces: List<FaceEntity>): List<Long>
+
+    @Query("SELECT COUNT(*) FROM face_indexed WHERE dateModified = -1")
+    abstract suspend fun pendingRescans(): Int
+
+    /** Marks every photo for another face scan (kept faces keep their person, see [replace]). */
+    @Query("UPDATE face_indexed SET dateModified = -1")
+    abstract suspend fun invalidateIndexed()
+
+    /**
+     * Stores a photo's faces. A face found where one was before (same box, roughly) keeps that
+     * face's person and "not this person" answers, so re-scanning or editing never loses them.
+     */
     @Transaction
     open suspend fun replace(mediaId: Long, dateModified: Long, faces: List<FaceEntity>) {
+        val old = facesOfMedia(mediaId)
+        val kept = FaceBoxes.match(old, faces)
+        val oldRejections = if (old.isEmpty()) emptyList() else rejectionsOf(old.map { it.id })
         deleteFacesOf(mediaId)
-        if (faces.isNotEmpty()) insertFaces(faces)
+        if (faces.isNotEmpty()) {
+            val withPeople = faces.mapIndexed { i, f ->
+                val prev = kept[i] ?: return@mapIndexed f
+                FaceEntity(
+                    mediaId = f.mediaId, left = f.left, top = f.top, right = f.right, bottom = f.bottom,
+                    embedding = f.embedding, personId = prev.personId, sharpness = f.sharpness,
+                )
+            }
+            val ids = insertFacesReturningIds(withPeople)
+            val carried = ids.indices.flatMap { i ->
+                val prev = kept[i] ?: return@flatMap emptyList()
+                oldRejections.filter { it.faceId == prev.id }.map { FaceRejectionEntity(ids[i], it.personId) }
+            }
+            if (carried.isNotEmpty()) insertRejections(carried)
+        }
         insertIndexed(FaceIndexedEntity(mediaId, dateModified))
     }
 
@@ -173,13 +364,18 @@ abstract class FaceDao {
     @Transaction
     open suspend fun merge(from: Long, into: Long) {
         moveFaces(from, into)
+        moveRejections(from, into)
         deletePerson(from)
     }
+
+    @Query("DELETE FROM people WHERE id IN (:ids)")
+    protected abstract suspend fun deletePeople(ids: List<Long>)
 
     /** Forget every grouping and name; faces are kept and regrouped from scratch. */
     @Transaction
     open suspend fun resetPeople() {
         unassignAll()
         deleteAllPeople()
+        deleteAllRejections()
     }
 }

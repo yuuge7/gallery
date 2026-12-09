@@ -78,76 +78,409 @@ object Embeddings {
     }
 }
 
-/** A person while clustering: a running mean of member embeddings. */
-class Cluster(val id: Long, val named: Boolean, centroid: FloatArray, var count: Int) {
-    private var sum: FloatArray = FloatArray(centroid.size) { centroid[it] * count }
-    var centroid: FloatArray = Embeddings.normalize(centroid)
-        private set
+/**
+ * One detected face as grouping sees it. A face that is not [clear] (blurry, tiny, smeared)
+ * has an unreliable embedding: it may join someone it is very close to, but it never starts a
+ * person and never links two people.
+ */
+class FaceVec(
+    val id: Long,
+    val mediaId: Long,
+    val embedding: FloatArray,
+    val clear: Boolean = true,
+    /** When regrouping: the named person this face belonged to (0 if none). Two names never mix. */
+    val owner: Long = 0,
+    /** The whole face is in the photo; only such faces make a good cover. */
+    val framed: Boolean = true,
+)
 
-    fun add(e: FloatArray) {
-        for (i in sum.indices) sum[i] += e[i]
-        count++
-        centroid = Embeddings.normalize(sum)
-    }
+object FaceQuality {
+    /**
+     * Below this [sharpness] a face is too blurry to group on its own. Sharpness is the variance
+     * of the Laplacian over the 112×112 aligned grey face (0..255 levels).
+     */
+    const val MIN_SHARPNESS = 45f
 
-    fun absorb(other: Cluster) {
-        for (i in sum.indices) sum[i] += other.centroid[i] * other.count
-        count += other.count
-        centroid = Embeddings.normalize(sum)
+    fun isClear(sharpness: Float): Boolean = sharpness < 0f || sharpness >= MIN_SHARPNESS
+
+    /** Variance of the 4-neighbour Laplacian of an ARGB image; higher is sharper. */
+    fun sharpness(pixels: IntArray, width: Int, height: Int): Float {
+        if (width < 3 || height < 3) return 0f
+        val grey = FloatArray(pixels.size) { i ->
+            val p = pixels[i]
+            0.299f * ((p shr 16) and 0xFF) + 0.587f * ((p shr 8) and 0xFF) + 0.114f * (p and 0xFF)
+        }
+        var sum = 0.0
+        var sumSq = 0.0
+        var n = 0
+        for (y in 1 until height - 1) for (x in 1 until width - 1) {
+            val i = y * width + x
+            val l = grey[i - 1] + grey[i + 1] + grey[i - width] + grey[i + width] - 4 * grey[i]
+            sum += l
+            sumSq += l * l
+            n++
+        }
+        val mean = sum / n
+        return (sumSq / n - mean * mean).toFloat()
     }
 }
 
 /**
- * Greedy online clustering: each new face joins the closest person when similar enough,
- * otherwise starts a new one. A merge pass then joins people whose averages converged.
+ * A person while grouping: member faces plus the sum of their embeddings. With the sum, the
+ * average similarity between a face (or another group) and every member is one dot product.
+ * [id] is the person row id, or a negative placeholder until the group is written.
  */
-object FaceClustering {
-    /** Join an existing person at or above this cosine similarity. */
-    const val ASSIGN = 0.42f
+class Group(var id: Long, val named: Boolean, dim: Int = 128) {
+    val members = ArrayList<FaceVec>()
+    val sum = FloatArray(dim)
 
-    /** Merge two people whose averages are at least this similar. */
-    const val MERGE = 0.50f
+    /** This person's faces in each photo: usually one, more when the photo repeats a face. */
+    private val byMedia = HashMap<Long, MutableList<FaceVec>>()
+    val media: Set<Long> get() = byMedia.keys
 
-    fun nearest(clusters: List<Cluster>, e: FloatArray): Pair<Cluster, Float>? =
-        clusters.maxByOrNull { Embeddings.cosine(it.centroid, e) }?.let { it to Embeddings.cosine(it.centroid, e) }
+    /** Named people (see [FaceVec.owner]) whose faces are in this group. */
+    val owners = HashSet<Long>()
+
+    val count: Int get() = members.size
+
+    /** Joining would put two differently named people's faces together. */
+    fun clashes(other: Group): Boolean =
+        owners.isNotEmpty() && other.owners.isNotEmpty() && (owners.size > 1 || other.owners.size > 1 || owners != other.owners)
+
+    fun clashes(face: FaceVec): Boolean = face.owner != 0L && owners.isNotEmpty() && face.owner !in owners
+
+    val centroid: FloatArray get() = Embeddings.normalize(sum)
 
     /**
-     * Pairs (from → into), most similar first. Candidates are found once (O(n²) dot products),
-     * then re-checked against the updated averages before each merge.
-     * Two named people are never merged automatically.
+     * [face] can't be this person: this person is already someone else in the same photo.
+     * A face nearly identical to theirs there is the same person repeated (a collage, a sticker
+     * sheet, a video call showing the same face twice), not a second person.
      */
-    fun planMerges(clusters: List<Cluster>, threshold: Float = MERGE): List<Pair<Cluster, Cluster>> {
-        val candidates = ArrayList<Triple<Cluster, Cluster, Float>>()
-        for (i in clusters.indices) for (j in i + 1 until clusters.size) {
-            val a = clusters[i]
-            val b = clusters[j]
-            if (a.named && b.named) continue
-            val s = Embeddings.cosine(a.centroid, b.centroid)
-            if (s >= threshold) candidates += Triple(a, b, s)
+    fun conflicts(face: FaceVec): Boolean =
+        byMedia[face.mediaId]?.any { !FaceGrouping.isRepeat(it, face) } == true
+
+    /** Some photo has a face of each group that are two different people. */
+    fun conflicts(other: Group): Boolean {
+        val (small, big) = if (byMedia.size <= other.byMedia.size) this to other else other to this
+        for ((mediaId, faces) in small.byMedia) {
+            val there = big.byMedia[mediaId] ?: continue
+            if (faces.any { f -> there.any { !FaceGrouping.isRepeat(it, f) } }) return true
         }
-        candidates.sortByDescending { it.third }
-        val mergedInto = HashMap<Cluster, Cluster>()
-        fun root(c: Cluster): Cluster {
-            var x = c
+        return false
+    }
+
+    fun clear() {
+        members.clear()
+        byMedia.clear()
+        owners.clear()
+        sum.fill(0f)
+    }
+
+    fun add(face: FaceVec) {
+        members += face
+        byMedia.getOrPut(face.mediaId) { ArrayList(1) } += face
+        if (face.owner != 0L) owners += face.owner
+        for (i in sum.indices) sum[i] += face.embedding[i]
+    }
+
+    fun absorb(other: Group) {
+        other.members.forEach(::add)
+    }
+
+    /**
+     * The face that shows this person best: the most typical one (closest to all the others),
+     * preferring clear faces that are whole in the photo. The biggest face is usually a cropped
+     * close-up or a video call.
+     */
+    fun cover(): FaceVec? {
+        val pool = members.filter { it.clear && it.framed }.ifEmpty { members.filter { it.clear } }.ifEmpty { members }
+        return pool.maxByOrNull { Embeddings.cosine(it.embedding, sum) }
+    }
+
+    /** Average cosine similarity between [e] and every member. */
+    fun meanSimilarity(e: FloatArray): Float =
+        if (count == 0) 0f else Embeddings.cosine(e, sum) / count
+}
+
+/**
+ * Face grouping, built to keep look-alikes (a mother and her daughter, two lads with the same
+ * haircut) apart. Measured on a real library, a wrong face usually sits close to *a few* of a
+ * person's photos but far from the person as a whole; a right one is close to most of them.
+ * So every decision uses the average similarity to *all* of a person's faces (average linkage):
+ *  - from scratch: start with one group per face and keep merging the closest pair while their
+ *    faces are on average similar enough (see [Params.mergeFor]);
+ *  - new photos: a face joins the person it is on average closest to, if at least [ASSIGN];
+ *    then new or grown people are merged on the same test;
+ *  - faces in the same photo are never the same person, unless nearly identical ([REPEAT]: a
+ *    collage repeating one face); two named people are never merged; a
+ *    face never goes back to a person the user said it isn't.
+ * Blurry, tiny or odd faces are far from everyone on average, so they stay on their own (People
+ * only lists someone seen in at least [People.MIN_PHOTOS] photos) instead of gluing different people together.
+ */
+object FaceGrouping {
+    /** Joining a person: average similarity to all of their faces. */
+    const val ASSIGN = 0.55f
+
+    /** Merging two small people: average similarity between all their faces. */
+    const val MERGE = 0.55f
+
+    /**
+     * Merging two people who both have many faces. Their average comes from many pairs, so it is
+     * steady; and a person seen in many settings (glasses, sunglasses filters, masks, years
+     * apart) averages lower against themselves. Measured on a real library: big pieces of one
+     * person sat at 0.51–0.54, while small look-alike groups also reached 0.52–0.54.
+     */
+    const val MERGE_LARGE = 0.50f
+
+    /** Up to this many faces in the smaller group the bar is [MERGE]; at twice as many, halfway down. */
+    private const val MERGE_SIZE = 6f
+
+    /** A face that isn't clear joins someone only when this close; otherwise it stays ungrouped. */
+    const val ASSIGN_UNCLEAR = 0.65f
+
+    /**
+     * Two faces in one photo this similar are the same face repeated, not two people. Measured:
+     * a collage repeating one face scored 0.88–0.98 between copies; different people in one
+     * photo, even relatives, stay far below.
+     */
+    const val REPEAT = 0.85f
+
+    fun isRepeat(a: FaceVec, b: FaceVec): Boolean = Embeddings.cosine(a.embedding, b.embedding) >= REPEAT
+
+    class Params(
+        val assign: Float = ASSIGN,
+        val merge: Float = MERGE,
+        val assignUnclear: Float = ASSIGN_UNCLEAR,
+        val mergeLarge: Float = MERGE_LARGE,
+    ) {
+        /**
+         * Average similarity needed to merge groups of [a] and [b] faces: [merge] while the
+         * smaller has up to [MERGE_SIZE] faces, then sliding towards [mergeLarge].
+         */
+        fun mergeFor(a: Int, b: Int): Float {
+            val small = minOf(a, b).coerceAtLeast(1)
+            return mergeLarge + (merge - mergeLarge) * minOf(1f, MERGE_SIZE / small)
+        }
+
+        /** The lowest bar any merge can have. */
+        val mergeFloor: Float get() = minOf(merge, mergeLarge)
+    }
+
+    /**
+     * Adds [faces] to [groups], photo by photo. Within a photo the most similar face–person
+     * pairs are taken first and each person is used at most once. Faces that fit nobody start a
+     * new group (id from [newId]), unless they aren't clear: those stay ungrouped.
+     * [rejected] maps a face id to people it must not join.
+     * Returns the groups that changed or were created.
+     */
+    fun assign(
+        groups: MutableList<Group>,
+        faces: List<FaceVec>,
+        rejected: Map<Long, Set<Long>> = emptyMap(),
+        params: Params = Params(),
+        newId: () -> Long,
+    ): Set<Group> {
+        val changed = LinkedHashSet<Group>()
+        for ((mediaId, photoFaces) in faces.groupBy { it.mediaId }) {
+            class Match(val face: FaceVec, val group: Group, val score: Float)
+            val matches = ArrayList<Match>()
+            for (face in photoFaces) {
+                val no = rejected[face.id].orEmpty()
+                val bar = if (face.clear) params.assign else params.assignUnclear
+                for (g in groups) {
+                    if (g.conflicts(face) || g.id in no || g.clashes(face)) continue
+                    val score = g.meanSimilarity(face.embedding)
+                    if (score >= bar) matches += Match(face, g, score)
+                }
+            }
+            matches.sortByDescending { it.score }
+            val placed = HashSet<Long>()
+            for (m in matches) {
+                if (m.face.id in placed || m.group.conflicts(m.face)) continue
+                m.group.add(m.face)
+                placed += m.face.id
+                changed += m.group
+            }
+            for (face in photoFaces) if (face.id !in placed && face.clear) {
+                val g = Group(newId(), false, face.embedding.size)
+                g.add(face)
+                groups += g
+                changed += g
+            }
+        }
+        return changed
+    }
+
+    /** Average similarity over every pair of faces across the two groups. */
+    fun meanLink(a: Group, b: Group): Float =
+        if (a.count == 0 || b.count == 0) 0f else Embeddings.cosine(a.sum, b.sum) / (a.count.toFloat() * b.count)
+
+    private fun blocked(a: Group, b: Group, rejected: Map<Long, Set<Long>>): Boolean {
+        if (a.named && b.named) return true
+        if (a.conflicts(b) || a.clashes(b)) return true
+        if (rejected.isNotEmpty()) {
+            if (a.members.any { b.id in rejected[it.id].orEmpty() }) return true
+            if (b.members.any { a.id in rejected[it.id].orEmpty() }) return true
+        }
+        return false
+    }
+
+    /**
+     * Merges among [groups], closest pair first: (from → into). Pairs are re-tested after every
+     * merge. With [focus], only pairs involving one of those groups are considered (the rest were
+     * already checked when they last changed).
+     */
+    fun planMerges(
+        groups: List<Group>,
+        rejected: Map<Long, Set<Long>> = emptyMap(),
+        params: Params = Params(),
+        focus: Set<Group>? = null,
+    ): List<Pair<Group, Group>> {
+        class Candidate(val a: Group, val b: Group, val score: Float)
+        val candidates = ArrayList<Candidate>()
+        for (i in groups.indices) for (j in i + 1 until groups.size) {
+            val a = groups[i]
+            val b = groups[j]
+            if (focus != null && a !in focus && b !in focus) continue
+            val score = meanLink(a, b)
+            if (score >= params.mergeFor(a.count, b.count) && !blocked(a, b, rejected)) candidates += Candidate(a, b, score)
+        }
+        candidates.sortByDescending { it.score }
+        val mergedInto = HashMap<Group, Group>()
+        fun root(g: Group): Group {
+            var x = g
             while (true) x = mergedInto[x] ?: return x
         }
-        val merges = ArrayList<Pair<Cluster, Cluster>>()
-        for ((p, q) in candidates) {
-            val a = root(p)
-            val b = root(q)
-            if (a === b || (a.named && b.named)) continue
-            if (Embeddings.cosine(a.centroid, b.centroid) < threshold) continue
-            // Keep the named one, else the bigger one.
-            val (from, into) = when {
-                a.named -> b to a
-                b.named -> a to b
-                a.count >= b.count -> b to a
-                else -> a to b
-            }
+        val merges = ArrayList<Pair<Group, Group>>()
+        for (c in candidates) {
+            val a = root(c.a)
+            val b = root(c.b)
+            if (a === b || blocked(a, b, rejected) || meanLink(a, b) < params.mergeFor(a.count, b.count)) continue
+            val (from, into) = keepOf(a, b)
             into.absorb(from)
             mergedInto[from] = into
             merges += from to into
         }
         return merges
+    }
+
+    /**
+     * (from, into): keep the named one, else an existing person over a new group (so the
+     * person's row, hidden flag and "not this person" answers stay), else the bigger one.
+     */
+    private fun keepOf(a: Group, b: Group): Pair<Group, Group> = when {
+        a.named -> b to a
+        b.named -> a to b
+        a.id > 0 && b.id <= 0 -> b to a
+        b.id > 0 && a.id <= 0 -> a to b
+        a.count >= b.count -> b to a
+        else -> a to b
+    }
+
+    /**
+     * Groups [faces] from scratch by average linkage: one group per face, then the closest pair
+     * of groups is merged while their average similarity is at least [Params.mergeFor] their sizes.
+     * Two groups can only reach that average if some pair of their faces does, so only face pairs
+     * at or above the lowest bar are ever looked at; averages come exactly from the embedding sums.
+     * Faces that aren't clear take no part; afterwards they join a person only if very close.
+     */
+    fun groupAll(all: List<FaceVec>, params: Params = Params()): List<Group> {
+        val faces = all.filter { it.clear }
+        val result = linkage(faces, params).toMutableList()
+        val unclear = all.filter { !it.clear }
+        if (unclear.isNotEmpty()) {
+            var next = -(all.size + 1L)
+            assign(result, unclear, params = params) { next-- }
+        }
+        return result
+    }
+
+    private fun linkage(faces: List<FaceVec>, params: Params): List<Group> {
+        val n = faces.size
+        if (n == 0) return emptyList()
+        val groups = arrayOfNulls<Group>(n)
+        val version = IntArray(n)
+        val neighbors = Array(n) { HashSet<Int>() }
+        class Entry(val score: Float, val a: Int, val b: Int, val va: Int, val vb: Int)
+        val heap = java.util.PriorityQueue<Entry>(compareByDescending { it.score })
+        for (i in 0 until n) {
+            groups[i] = Group(-(i + 1L), false, faces[i].embedding.size).apply { add(faces[i]) }
+        }
+        for (i in 0 until n) {
+            val ei = faces[i].embedding
+            for (j in i + 1 until n) {
+                val s = Embeddings.cosine(ei, faces[j].embedding)
+                if (faces[i].mediaId == faces[j].mediaId && s < REPEAT) continue
+                if (s >= params.mergeFloor) {
+                    neighbors[i] += j
+                    neighbors[j] += i
+                    heap += Entry(s, i, j, 0, 0)
+                }
+            }
+        }
+        while (heap.isNotEmpty()) {
+            val e = heap.poll()!!
+            val a = groups[e.a] ?: continue
+            val b = groups[e.b] ?: continue
+            if (version[e.a] != e.va || version[e.b] != e.vb) continue
+            if (a.conflicts(b) || a.clashes(b)) continue
+            // Too far for groups this size. Stays a neighbour: re-tested when either side grows.
+            if (e.score < params.mergeFor(a.count, b.count)) continue
+            // Keep the bigger group's slot; the other slot dies.
+            val (keep, drop) = if (a.count >= b.count) e.a to e.b else e.b to e.a
+            groups[keep]!!.absorb(groups[drop]!!)
+            groups[drop] = null
+            version[keep]++
+            for (c in neighbors[drop]) {
+                if (c == keep) continue
+                neighbors[c] -= drop
+                neighbors[c] += keep
+                neighbors[keep] += c
+            }
+            neighbors[keep] -= drop
+            neighbors[drop].clear()
+            val g = groups[keep]!!
+            for (c in neighbors[keep]) {
+                val other = groups[c] ?: continue
+                val s = meanLink(g, other)
+                if (s >= params.mergeFloor) heap += Entry(s, keep, c, version[keep], version[c])
+            }
+        }
+        return groups.filterNotNull()
+    }
+
+    /**
+     * After regrouping from scratch, which old person each new group continues, so names, hidden
+     * flags and "not this person" answers survive: largest overlap first, each old person once.
+     * Faces the user said are not that person count against it. People in [preferred] (named
+     * or hidden: the user's own work) pick first, so a name is never lost to an unnamed duplicate.
+     * Returns new-group index → old person id.
+     */
+    fun inherit(
+        newGroups: List<Group>,
+        oldPersonOf: Map<Long, Long>,
+        rejected: Map<Long, Set<Long>> = emptyMap(),
+        preferred: Set<Long> = emptySet(),
+    ): Map<Int, Long> {
+        class Overlap(val group: Int, val person: Long, val faces: Int)
+        val overlaps = ArrayList<Overlap>()
+        newGroups.forEachIndexed { i, g ->
+            val against = HashMap<Long, Int>()
+            g.members.forEach { f -> rejected[f.id]?.forEach { against.merge(it, 1, Int::plus) } }
+            g.members.mapNotNull { oldPersonOf[it.id] }.groupingBy { it }.eachCount()
+                .forEach { (person, n) ->
+                    val score = n - 2 * (against[person] ?: 0)
+                    if (score > 0) overlaps += Overlap(i, person, score)
+                }
+        }
+        overlaps.sortWith(compareByDescending<Overlap> { it.person in preferred }.thenByDescending { it.faces })
+        val result = HashMap<Int, Long>()
+        val used = HashSet<Long>()
+        for (o in overlaps) {
+            if (o.group in result || o.person in used) continue
+            result[o.group] = o.person
+            used += o.person
+        }
+        return result
     }
 }

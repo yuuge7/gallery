@@ -30,6 +30,7 @@ class AppContainer(context: Context) {
     val settings = SettingsRepository(context, appScope)
 
     val searchDb: SearchDatabase = Room.databaseBuilder(context, SearchDatabase::class.java, "search.db")
+        .addMigrations(SearchDatabase.MIGRATION_2_3)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 

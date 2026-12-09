@@ -19,10 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Face
@@ -37,29 +41,36 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import dev.yuuge7.gallery.data.FaceThumb
+import dev.yuuge7.gallery.data.faces.People
 import dev.yuuge7.gallery.data.faces.PersonRow
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.Tab
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
@@ -96,9 +107,15 @@ fun FaceAvatar(person: PersonRow, size: Dp, modifier: Modifier = Modifier) {
 
 /** Horizontal strip of round faces with names underneath. */
 @Composable
-fun PeopleRow(people: List<PersonRow>, onOpen: (PersonRow) -> Unit, contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp)) {
+fun PeopleRow(
+    people: List<PersonRow>,
+    onOpen: (PersonRow) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    unnamedLabel: String = "",
+) {
     LazyRow(contentPadding = contentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(people, key = { it.id }) { person ->
+        // Keys stay unique even if a caller lists someone twice (a collage repeats a face).
+        items(people, key = { "${it.id}-${it.left}-${it.top}" }) { person ->
             Column(
                 Modifier
                     .width(76.dp)
@@ -108,8 +125,9 @@ fun PeopleRow(people: List<PersonRow>, onOpen: (PersonRow) -> Unit, contentPaddi
                 FaceAvatar(person, 72.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    person.name ?: "",
+                    person.name ?: unnamedLabel,
                     style = MaterialTheme.typography.bodySmall,
+                    color = if (person.name == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -129,7 +147,6 @@ fun PersonScreen(personId: Long) {
     val person by personFlow.collectAsStateWithLifecycle(initialValue = null)
     val mediaFlow = remember(personId) { people.mediaOf(personId) }
     val items by mediaFlow.collectAsStateWithLifecycle(initialValue = null)
-    val everyone by people.visible.collectAsStateWithLifecycle()
     var selection by remember { mutableStateOf(emptySet<Long>()) }
     var renaming by remember { mutableStateOf(false) }
     var merging by remember { mutableStateOf(false) }
@@ -275,21 +292,32 @@ fun PersonScreen(personId: Long) {
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
                 Text(
-                    "Their photos will be combined.",
+                    "Most alike first. Their photos will be combined.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Spacer(Modifier.height(12.dp))
-                PeopleRow(
-                    people = everyone.filter { it.id != personId },
-                    onOpen = { other ->
-                        merging = false
-                        // Pull the other person into this one, so this page stays valid.
-                        scope.launch { people.merge(from = other.id, into = personId) }
-                        actions.message("Combined")
-                    },
-                )
+                val candidates by produceState<List<PersonRow>?>(null, personId) { value = people.likelySame(personId) }
+                val list = candidates
+                if (list == null) {
+                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(96.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(list, key = { it.id }) { other ->
+                            PersonTile(other, avatar = 72.dp) {
+                                merging = false
+                                // Pull the other person into this one, so this page stays valid.
+                                scope.launch { people.merge(from = other.id, into = personId) }
+                                actions.message("Combined")
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -304,11 +332,14 @@ fun PeopleSection(title: String, emptyHint: String?, horizontalPadding: Dp = 16.
     val people by container.people.visible.collectAsStateWithLifecycle()
     if (people.isEmpty() && emptyHint == null) return
     Column {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = horizontalPadding, end = horizontalPadding, top = 24.dp, bottom = 12.dp),
-        )
+        Row(
+            Modifier.padding(start = horizontalPadding, end = horizontalPadding - 12.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (people.isNotEmpty()) TextButton(onClick = { appState.tab = Tab.People }) { Text("See all") }
+        }
+        Spacer(Modifier.height(4.dp))
         if (people.isEmpty()) {
             Text(
                 emptyHint.orEmpty(),
@@ -322,6 +353,104 @@ fun PeopleSection(title: String, emptyHint: String?, horizontalPadding: Dp = 16.
                 onOpen = { appState.push(Route.Person(it.id)) },
                 contentPadding = PaddingValues(horizontal = horizontalPadding),
             )
+        }
+    }
+}
+
+/** A face with a name (if any) and how many photos the person is in. */
+@Composable
+fun PersonTile(person: PersonRow, avatar: Dp = 88.dp, onOpen: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpen)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        FaceAvatar(person, avatar, Modifier.alpha(if (person.hidden) 0.45f else 1f))
+        Spacer(Modifier.height(6.dp))
+        person.name?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Text(
+            if (person.photoCount == 1) "1 photo" else "${person.photoCount} photos",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** The People tab: everyone seen in at least [People.MIN_PHOTOS] photos. */
+@Composable
+fun PeopleScreen(navBar: @Composable () -> Unit) {
+    val appState = LocalAppState.current
+    val container = LocalAppContainer.current
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val visible by container.people.visible.collectAsStateWithLifecycle()
+    val all by container.people.all.collectAsStateWithLifecycle()
+    val hidden = remember(all) { all.filter { it.hidden && it.photoCount >= People.MIN_PHOTOS } }
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("People") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
+        },
+        bottomBar = navBar,
+    ) { padding ->
+        if (visible.isEmpty() && hidden.isEmpty()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (settings.faceGrouping) "Gallery is finding faces on this device. Everyone seen in at least ${People.MIN_PHOTOS} photos will show up here."
+                    else "Turn on \"Group similar faces\" in Settings to see people here.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            return@Scaffold
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(104.dp),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = padding.calculateTopPadding() + 4.dp,
+                bottom = padding.calculateBottomPadding() + 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(visible, key = { it.id }) { person ->
+                PersonTile(person) { appState.push(Route.Person(person.id)) }
+            }
+            if (hidden.isNotEmpty()) {
+                item(key = "hidden", span = { GridItemSpan(maxLineSpan) }) {
+                    TextButton(onClick = { showHidden = !showHidden }, modifier = Modifier.padding(top = 8.dp)) {
+                        Text(if (showHidden) "Hide hidden people" else "Show hidden people (${hidden.size})")
+                    }
+                }
+                if (showHidden) {
+                    items(hidden, key = { "hidden-${it.id}" }) { person ->
+                        PersonTile(person) { appState.push(Route.Person(person.id)) }
+                    }
+                }
+            }
         }
     }
 }

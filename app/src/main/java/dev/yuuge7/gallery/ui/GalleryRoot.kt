@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Search
@@ -53,10 +55,12 @@ import dev.yuuge7.gallery.data.search.LabelIndexWorker
 import dev.yuuge7.gallery.ui.album.AlbumScreen
 import dev.yuuge7.gallery.ui.album.TrashScreen
 import dev.yuuge7.gallery.ui.collections.CollectionsScreen
+import dev.yuuge7.gallery.ui.common.ArchiveProgress
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.rememberMediaActions
 import dev.yuuge7.gallery.ui.editor.EditorScreen
 import dev.yuuge7.gallery.ui.memories.StoryScreen
+import dev.yuuge7.gallery.ui.people.PeopleScreen
 import dev.yuuge7.gallery.ui.people.PersonScreen
 import dev.yuuge7.gallery.ui.photos.PhotosScreen
 import dev.yuuge7.gallery.ui.search.SearchScreen
@@ -86,6 +90,14 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
                 ViewerScreen(session, onClosed = onExternalClose)
             } else {
                 Library(appState)
+            }
+            if (externalItem == null && appState.viewer == null && appState.story == null && appState.editing == null) {
+                ArchiveProgress(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 88.dp)
+                )
             }
             SnackbarHost(
                 appState.snackbar,
@@ -210,12 +222,14 @@ private fun Tabs(appState: AppState, partial: Boolean, onManageAccess: () -> Uni
                 if (appState.tab == Tab.Photos) scope.launch { appState.photosGrid.animateScrollToItem(0) }
             }
             TabItem(appState, Tab.Collections, "Collections", Icons.Filled.PhotoLibrary, Icons.Outlined.PhotoLibrary)
+            TabItem(appState, Tab.People, "People", Icons.Filled.People, Icons.Outlined.People)
             TabItem(appState, Tab.Search, "Search", Icons.Filled.Search, Icons.Outlined.Search)
         }
     }
     when (appState.tab) {
         Tab.Photos -> PhotosScreen(partial, onManageAccess, navBar)
         Tab.Collections -> CollectionsScreen(navBar)
+        Tab.People -> PeopleScreen(navBar)
         Tab.Search -> SearchScreen(navBar)
     }
 }

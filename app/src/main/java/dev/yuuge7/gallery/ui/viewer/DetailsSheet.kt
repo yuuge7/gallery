@@ -5,6 +5,7 @@ import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,11 +36,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.data.MediaDetails
 import dev.yuuge7.gallery.data.MediaDetailsReader
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.data.formatSize
+import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.people.PeopleRow
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -75,6 +81,7 @@ fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
             }
+            if (item.externalUri == null && !item.isVideo) PeopleInPhoto(item.id, onDismiss)
             Text(
                 "Details",
                 style = MaterialTheme.typography.labelLarge,
@@ -109,6 +116,34 @@ fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** "People" row: who face grouping found in this photo; tap one to see all their photos. */
+@Composable
+private fun PeopleInPhoto(mediaId: Long, onDismiss: () -> Unit) {
+    val container = LocalAppContainer.current
+    val appState = LocalAppState.current
+    val flow = remember(mediaId) { container.people.inPhoto(mediaId) }
+    val people by flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    if (people.isEmpty()) return
+    Text(
+        "People",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 12.dp),
+    )
+    PeopleRow(
+        people = people,
+        onOpen = { person ->
+            onDismiss()
+            appState.closeViewer()
+            val route = Route.Person(person.id)
+            // Opened from this person's page: just go back to it.
+            if (appState.stack.lastOrNull() != route) appState.push(route)
+        },
+        contentPadding = PaddingValues(horizontal = 24.dp),
+        unnamedLabel = "Add name",
+    )
 }
 
 @Composable
