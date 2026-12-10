@@ -156,6 +156,22 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         return out
     }
 
+    /**
+     * Which of [known] ids (rows an index holds) are really gone from the device, given the [live]
+     * library. Items in the trash are not gone: restoring one must find its labels and people again.
+     * When the library can't be read at all (empty live list and empty trash, e.g. access lost),
+     * nothing is reported gone, so an index is never wiped by a failed or restricted query.
+     */
+    suspend fun goneIds(known: Collection<Long>, live: Collection<MediaItem>): List<Long> {
+        val liveIds = live.mapTo(HashSet()) { it.id }
+        val missing = known.filter { it !in liveIds }
+        if (missing.isEmpty()) return emptyList()
+        val trashed = withContext(Dispatchers.IO) { load(trashed = true) } ?: return emptyList()
+        if (live.isEmpty() && trashed.isEmpty()) return emptyList()
+        val trashedIds = trashed.mapTo(HashSet()) { it.id }
+        return missing.filter { it !in trashedIds }
+    }
+
     // ---- System confirmation requests. Launch the IntentSender; RESULT_OK means applied. ----
 
     fun trashRequest(items: List<MediaItem>, trash: Boolean): IntentSender =

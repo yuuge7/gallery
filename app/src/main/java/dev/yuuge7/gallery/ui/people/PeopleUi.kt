@@ -51,7 +51,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,7 +99,7 @@ fun FaceAvatar(person: PersonRow, size: Dp, modifier: Modifier = Modifier) {
                 ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), mediaId)
             }
             AsyncImage(
-                model = FaceThumb(uri, person.left, person.top, person.right, person.bottom),
+                model = FaceThumb(uri, person.left, person.top, person.right, person.bottom, person.coverVersion ?: 0),
                 contentDescription = person.name ?: "Unnamed person",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -148,7 +147,6 @@ fun PersonScreen(personId: Long) {
     val container = LocalAppContainer.current
     val actions = LocalMediaActions.current
     val people = container.people
-    val scope = rememberCoroutineScope()
     val personFlow = remember(personId) { people.person(personId) }
     val person by personFlow.collectAsStateWithLifecycle(initialValue = null)
     val mediaFlow = remember(personId) { people.mediaOf(personId) }
@@ -199,7 +197,7 @@ fun PersonScreen(personId: Long) {
                                     onClick = {
                                         menu = false
                                         val hide = person?.hidden != true
-                                        scope.launch { people.setHidden(personId, hide) }
+                                        container.appScope.launch { people.setHidden(personId, hide) }
                                         if (hide) {
                                             actions.message("Hidden from People")
                                             appState.pop()
@@ -216,7 +214,7 @@ fun PersonScreen(personId: Long) {
                     IconButton(onClick = {
                         val ids = selection.toList()
                         selection = emptySet()
-                        scope.launch { people.exclude(personId, ids) }
+                        container.appScope.launch { people.exclude(personId, ids) }
                         actions.message(if (ids.size == 1) "Removed 1 photo from this person" else "Removed ${ids.size} photos from this person")
                     }) {
                         Icon(Icons.Outlined.PersonRemove, "Not this person")
@@ -285,7 +283,7 @@ fun PersonScreen(personId: Long) {
             onDismiss = { renaming = false },
             onConfirm = {
                 renaming = false
-                scope.launch { people.rename(personId, it) }
+                container.appScope.launch { people.rename(personId, it) }
             },
         )
     }
@@ -318,7 +316,7 @@ fun PersonScreen(personId: Long) {
                             PersonTile(other, avatar = 72.dp) {
                                 merging = false
                                 // Pull the other person into this one, so this page stays valid.
-                                scope.launch { people.merge(from = other.id, into = personId) }
+                                container.appScope.launch { people.merge(from = other.id, into = personId) }
                                 actions.message("Combined")
                             }
                         }

@@ -1,7 +1,7 @@
 package dev.yuuge7.gallery.data
 
 import android.content.Context
-import java.io.IOException
+import android.util.Log
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -47,8 +47,12 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
 
     /** Null until the stored settings are read for the first time. */
     private val stored: StateFlow<Settings?> = context.dataStore.data
-        // An unreadable file falls back to defaults instead of killing the app scope.
-        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        // An unreadable file (or any other read failure) falls back to defaults: the UI waits for the
+        // first value, so a rethrown error would leave the screen blank for good.
+        .catch { e ->
+            Log.w("Settings", "Couldn't read settings", e)
+            emit(emptyPreferences())
+        }
         .map { it.toSettings() }
         .stateIn(scope, SharingStarted.Eagerly, null)
 

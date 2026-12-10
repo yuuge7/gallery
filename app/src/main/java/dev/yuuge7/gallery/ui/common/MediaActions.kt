@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -71,6 +72,11 @@ class MediaActions internal constructor(
 
     fun share(items: List<MediaItem>) {
         if (items.isEmpty()) return
+        // Every URI travels in the intent; thousands overflow Android's 1 MB binder limit and crash.
+        if (items.size > MAX_SHARE) {
+            message("Can't share more than $MAX_SHARE items at once. Use Zip for big selections.")
+            return
+        }
         val uris = items.map { it.uri }
         val mime = items.map { it.mimeType }.distinct().singleOrNull()
             ?: if (items.all { it.isVideo }) "video/*" else if (items.none { it.isVideo }) "image/*" else "*/*"
@@ -82,7 +88,7 @@ class MediaActions internal constructor(
         intent.type = mime
         intent.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(intent, null))
+        launchOrComplain(Intent.createChooser(intent, null), "Couldn't share")
     }
 
     /** "Use as": wallpaper, contact photo and so on, offered by other apps. */
@@ -91,7 +97,17 @@ class MediaActions internal constructor(
             .setDataAndType(item.uri, item.mimeType)
             .putExtra("mimeType", item.mimeType)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(intent, "Use as"))
+        launchOrComplain(Intent.createChooser(intent, "Use as"), "No app can use this photo")
+    }
+
+    private fun launchOrComplain(intent: Intent, error: String) {
+        try {
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            // No matching app, or the intent was still too big for the binder.
+            Log.w(TAG, "startActivity failed", e)
+            message(error)
+        }
     }
 
     fun trash(items: List<MediaItem>, onDone: () -> Unit = {}) {
@@ -163,8 +179,12 @@ class MediaActions internal constructor(
     }
 
     fun rename(item: MediaItem, newBaseName: String) {
-        val name = newBaseName.trim()
-        if (name.isEmpty() || name == item.baseName) return
+        val name = cleanFileName(newBaseName)
+        if (name.isEmpty()) {
+            message("Enter a name with letters or numbers")
+            return
+        }
+        if (name == item.baseName) return
         request({ repo.writeRequest(listOf(item)) }) {
             if (!repo.rename(item, name)) snackbar.showSnackbar("Couldn't rename")
         }
@@ -247,6 +267,16 @@ class MediaActions internal constructor(
     }
 
     companion object {
+        private const val TAG = "MediaActions"
+        const val MAX_SHARE = 500
+
+        /**
+         * A file or folder name MediaStore accepts and shows: no path or reserved characters, and no
+         * leading dot (a hidden file or folder that would vanish from every gallery).
+         */
+        fun cleanFileName(raw: String): String =
+            raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "").trim().trimStart('.').trim()
+
         fun folderName(relativePath: String) = relativePath.trimEnd('/').substringAfterLast('/')
 
         fun canManageMedia(context: Context): Boolean =

@@ -163,6 +163,7 @@ private fun AlbumCard(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(16.dp)),
+                    fallbacks = album.fallbacks,
                 )
                 if (hiddenFromPhotos) {
                     Icon(

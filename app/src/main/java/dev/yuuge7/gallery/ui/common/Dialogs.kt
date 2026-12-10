@@ -112,6 +112,7 @@ fun FolderPickerSheet(
                             Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp)),
+                            fallbacks = album.fallbacks,
                         )
                         Spacer(Modifier.size(16.dp))
                         Column {
@@ -138,7 +139,7 @@ fun FolderPickerSheet(
             onDismiss = { creating = false },
             onConfirm = { name ->
                 creating = false
-                val clean = name.trim().replace(Regex("""[\\/:*?"<>|]"""), "")
+                val clean = MediaActions.cleanFileName(name)
                 if (clean.isNotEmpty()) onPick("Pictures/$clean/", move)
             },
         )

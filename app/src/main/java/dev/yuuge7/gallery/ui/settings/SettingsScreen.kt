@@ -130,12 +130,12 @@ fun SettingsScreen() {
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Thumbnail(album.cover, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+                        Thumbnail(album.cover, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)), fallbacks = album.fallbacks)
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text(album.name, style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "${album.count} items",
+                                if (album.count == 1) "1 item" else "${album.count} items",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -199,9 +199,10 @@ fun SettingsScreen() {
                 ) {
                     // Media management is granted in system settings; this opens the page for it.
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, "package:${context.packageName}".toUri())
-                        )
+                        val pkg = "package:${context.packageName}".toUri()
+                        // Some builds have no screen for this: fall back to the app's own settings page.
+                        runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, pkg)) }
+                            .recoverCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
                     }
                 }
             }
@@ -232,7 +233,8 @@ fun SettingsScreen() {
             onDismiss = { confirmReset = false },
             onConfirm = {
                 confirmReset = false
-                scope.launch { container.people.reset() }
+                // App scope: leaving Settings mid-way must not leave people half regrouped.
+                container.appScope.launch { container.people.reset() }
             },
         )
     }

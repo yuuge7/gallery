@@ -108,6 +108,8 @@ data class PersonRow(
     val top: Float?,
     val right: Float?,
     val bottom: Float?,
+    /** Scan time (dateModified) of the cover photo, so its avatar is cropped again after an edit. */
+    val coverVersion: Long? = null,
 )
 
 data class NamedMedia(val mediaId: Long, val name: String)
@@ -118,12 +120,12 @@ abstract class FaceDao {
         """
         SELECT p.id, p.name, p.hidden,
           (SELECT COUNT(DISTINCT f.mediaId) FROM faces f WHERE f.personId = p.id AND f.excluded = 0) AS photoCount,
-          c.mediaId AS coverMediaId, c.`left`, c.top, c.`right`, c.bottom
-        FROM people p LEFT JOIN faces c ON c.id = p.coverFaceId
+          c.mediaId AS coverMediaId, c.`left`, c.top, c.`right`, c.bottom, i.dateModified AS coverVersion
+        FROM people p LEFT JOIN faces c ON c.id = p.coverFaceId LEFT JOIN face_indexed i ON i.mediaId = c.mediaId
         ORDER BY (p.name IS NULL), photoCount DESC
         """
     )
-    abstract fun observePeople(): Flow<List<PersonRow>>
+    abstract suspend fun peopleRows(): List<PersonRow>
 
     @Query("SELECT DISTINCT mediaId FROM faces WHERE personId = :personId AND excluded = 0")
     abstract fun observePersonMedia(personId: Long): Flow<List<Long>>
@@ -134,14 +136,14 @@ abstract class FaceDao {
         WHERE p.name IS NOT NULL AND f.excluded = 0
         """
     )
-    abstract fun observeNamedMedia(): Flow<List<NamedMedia>>
+    abstract suspend fun namedMedia(): List<NamedMedia>
 
     /** The people in one photo, left to right; each drawn with their face from this photo. */
     @Query(
         """
         SELECT p.id, p.name, p.hidden, 0 AS photoCount,
-          f.mediaId AS coverMediaId, f.`left`, f.top, f.`right`, f.bottom
-        FROM faces f JOIN people p ON p.id = f.personId
+          f.mediaId AS coverMediaId, f.`left`, f.top, f.`right`, f.bottom, i.dateModified AS coverVersion
+        FROM faces f JOIN people p ON p.id = f.personId LEFT JOIN face_indexed i ON i.mediaId = f.mediaId
         WHERE f.mediaId = :mediaId AND f.excluded = 0 AND p.hidden = 0
           AND (SELECT COUNT(DISTINCT g.mediaId) FROM faces g WHERE g.personId = p.id AND g.excluded = 0) >= :minPhotos
         ORDER BY f.`left`
@@ -241,6 +243,9 @@ abstract class FaceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun insertIndexed(entity: FaceIndexedEntity)
+
+    /** Marks a photo as scanned at [dateModified] without touching its faces. */
+    suspend fun markIndexed(mediaId: Long, dateModified: Long) = insertIndexed(FaceIndexedEntity(mediaId, dateModified))
 
     @Query("DELETE FROM faces WHERE mediaId = :mediaId")
     protected abstract suspend fun deleteFacesOf(mediaId: Long)

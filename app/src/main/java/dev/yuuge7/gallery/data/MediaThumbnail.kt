@@ -52,7 +52,15 @@ class MediaThumbnailKeyer : Keyer<MediaThumb> {
 }
 
 /** A face cropped out of its photo's MediaStore thumbnail, for round avatars. Box is normalized. */
-data class FaceThumb(val uri: Uri, val left: Float, val top: Float, val right: Float, val bottom: Float)
+data class FaceThumb(
+    val uri: Uri,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    /** File modification time, so an edited photo's face is cropped again (see [MediaThumb.version]). */
+    val version: Long = 0,
+)
 
 class FaceThumbFetcher(
     private val data: FaceThumb,
@@ -86,7 +94,7 @@ class FaceThumbFetcher(
 
 class FaceThumbKeyer : Keyer<FaceThumb> {
     override fun key(data: FaceThumb, options: Options): String =
-        "face:${data.uri}:${data.left}:${data.top}:${data.right}:${data.bottom}"
+        "face:${data.uri}:${data.left}:${data.top}:${data.right}:${data.bottom}:${data.version}"
 }
 
 private const val FACE_SOURCE_PX = 512

@@ -9,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import android.graphics.Rect
+import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -18,6 +19,9 @@ import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.data.decodeBitmap
+import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.mediaAccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
@@ -37,6 +41,9 @@ import kotlin.math.abs
 class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // With limited access the library is only what the user picked: indexing it would make every
+        // other photo look deleted and throw its faces, people and names away.
+        if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.faceDao()
         var detector: FaceDetector? = null
@@ -56,8 +63,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             repeat(MAX_PASSES) {
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
-                val live = images.mapTo(HashSet()) { it.id }
-                val gone = indexed.keys.filter { it !in live }
+                val gone = container.media.goneIds(indexed.keys, images)
                 if (gone.isNotEmpty()) {
                     lock.withLock {
                         dao.forget(gone)
@@ -85,8 +91,19 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                         }
                         launch(Dispatchers.Default) {
                             try {
-                                val faces = runCatching { detect(item, d, e, embedLock) }.getOrDefault(emptyList())
-                                dao.replace(item.id, item.dateModified, faces)
+                                val faces = try {
+                                    detect(item, d, e, embedLock)
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (t: Throwable) {
+                                    Log.w(TAG, "Face scan failed for ${item.id}", t)
+                                    null
+                                }
+                                // A failed scan (unreadable file, out of memory) keeps the faces found
+                                // before, with their people; it is only marked done so it isn't retried
+                                // on every pass. An edit (new dateModified) gets it another look.
+                                if (faces != null) dao.replace(item.id, item.dateModified, faces)
+                                else dao.markIndexed(item.id, item.dateModified)
                                 val n = done.incrementAndGet()
                                 // Group as we go so People fills in while indexing runs.
                                 if (n % 50 == 0) cluster(dao, unclear = false)
@@ -166,6 +183,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     companion object {
+        private const val TAG = "FaceIndexWorker"
         const val WORK_NAME = "face-index"
         const val KEY_DONE = "done"
         const val KEY_TOTAL = "total"

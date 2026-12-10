@@ -106,7 +106,7 @@ fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
             if (lat != null && lon != null) {
                 DetailRow(
                     Icons.Outlined.LocationOn,
-                    "%.5f, %.5f".format(lat, lon),
+                    "%.5f, %.5f".format(Locale.ROOT, lat, lon),
                     "Open in maps",
                     onClick = {
                         val geo = "geo:$lat,$lon?q=$lat,$lon".toUri()

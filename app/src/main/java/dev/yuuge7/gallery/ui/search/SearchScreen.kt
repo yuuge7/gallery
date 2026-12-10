@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -91,12 +92,14 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     val query = appState.searchQuery
     var selection by remember { mutableStateOf(emptySet<Long>()) }
     val gridState = rememberLazyGridState()
-    val matcher = remember { SearchMatcher() }
+    // Month names follow the app's language; rebuilt when it changes (handled without recreating).
+    val locale = LocalConfiguration.current.locales[0]
+    val matcher = remember(locale) { SearchMatcher(locale = locale) }
 
     // Results also feed the viewer, so it can page through them.
     val results = remember { MutableStateFlow<List<MediaItem>?>(null) }
     val resultList by results.collectAsStateWithLifecycle()
-    LaunchedEffect(query, items, labels, names) {
+    LaunchedEffect(query, items, labels, names, matcher) {
         if (query.isBlank()) {
             results.value = null
             return@LaunchedEffect
@@ -170,7 +173,11 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
                 state = gridState,
                 selection = selection,
                 onSelectionChange = { selection = it },
-                onOpen = { appState.openViewer(results, list, it) },
+                onOpen = {
+                    // The search field keeps focus otherwise, and its keyboard covers the viewer's buttons.
+                    focus.clearFocus()
+                    appState.openViewer(results, list, it)
+                },
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
             )
         }

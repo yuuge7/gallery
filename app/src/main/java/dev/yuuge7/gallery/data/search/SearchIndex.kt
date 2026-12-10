@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data.search
 
 import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.throttledQuery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -13,9 +14,11 @@ import kotlinx.coroutines.flow.stateIn
 /** A label with how many images carry it and one to show for it. */
 data class Thing(val label: String, val count: Int, val cover: MediaItem)
 
-class SearchIndex(dao: LabelDao, media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+    private val dao = db.labelDao()
 
-    val labelsById: StateFlow<Map<Long, List<String>>> = dao.observeLabels()
+    // Re-read at most every few seconds while indexing writes a row per photo.
+    val labelsById: StateFlow<Map<Long, List<String>>> = db.throttledQuery("labels", periodMs = 3_000) { dao.allLabels() }
         .map { rows -> rows.groupBy({ it.mediaId }, { it.label }) }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())

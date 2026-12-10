@@ -1,6 +1,8 @@
 package dev.yuuge7.gallery.ui.editor
 
+import android.app.ActivityManager
 import android.content.ContentUris
+import android.util.Log
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -142,15 +144,28 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
     fun save() {
         saving = true
         scope.launch {
+            var reduced = false
             val uri = withContext(Dispatchers.IO) {
                 runCatching {
-                    val full = decodeBitmap(context, item.uri, 4096)
-                    container.media.saveEdited(item, EditOps.render(full, params))
-                }.getOrNull()
+                    // Full resolution when memory allows; a 50 MP photo on a small heap is saved smaller.
+                    // Bitmap pixels live in native memory, not the Java heap: what limits them is the
+                    // RAM the system can still give before it starts killing apps. Use half of it.
+                    val memory = ActivityManager.MemoryInfo()
+                    context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+                    val free = ((memory.availMem - memory.threshold) / 2).coerceAtLeast(64L shl 20)
+                    val side = EditOps.saveDecodeSide(item.displayWidth, item.displayHeight, free)
+                    reduced = item.displayWidth > 0 && side < maxOf(item.displayWidth, item.displayHeight)
+                    val out = EditOps.render(decodeBitmap(context, item.uri, side), params)
+                    try {
+                        container.media.saveEdited(item, out)
+                    } finally {
+                        out.recycle()
+                    }
+                }.onFailure { Log.w("Editor", "Saving edit failed", it) }.getOrNull()
             }
             saving = false
             if (uri != null) {
-                actions.message("Saved a copy")
+                actions.message(if (reduced) "Saved a copy at a lower resolution (not enough memory for full size)" else "Saved a copy")
                 onClose(ContentUris.parseId(uri))
             } else {
                 actions.message("Couldn't save the copy")

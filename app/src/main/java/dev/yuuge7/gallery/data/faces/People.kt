@@ -1,6 +1,8 @@
 package dev.yuuge7.gallery.data.faces
 
 import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.search.SearchDatabase
+import dev.yuuge7.gallery.data.throttledQuery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -14,9 +16,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** People found by face grouping, and the edits the user can make to them. */
-class People(private val dao: FaceDao, private val media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+class People(db: SearchDatabase, private val media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+    private val dao = db.faceDao()
 
-    val all: StateFlow<List<PersonRow>> = dao.observePeople()
+    // Throttled: while faces are indexed, every photo writes to these tables.
+    val all: StateFlow<List<PersonRow>> = db.throttledQuery("people", "faces", "face_indexed", periodMs = 1_000) { dao.peopleRows() }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** What the People rows show: not hidden, seen in at least [MIN_PHOTOS] photos. */
@@ -28,7 +32,7 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
         .stateIn(scope, SharingStarted.Eagerly, 0)
 
     /** Names of people in each photo, so search finds "Anna". */
-    val namesByMedia: StateFlow<Map<Long, List<String>>> = dao.observeNamedMedia()
+    val namesByMedia: StateFlow<Map<Long, List<String>>> = db.throttledQuery("people", "faces", periodMs = 2_000) { dao.namedMedia() }
         .map { rows -> rows.groupBy({ it.mediaId }, { it.name }) }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())

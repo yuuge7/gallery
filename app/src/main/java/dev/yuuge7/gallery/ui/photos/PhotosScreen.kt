@@ -37,6 +37,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,7 +55,6 @@ import dev.yuuge7.gallery.data.Memories
 import dev.yuuge7.gallery.data.Memory
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
-import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -61,7 +62,14 @@ import dev.yuuge7.gallery.ui.grid.MediaGrid
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.Duration
 import java.time.LocalDate
+import java.time.LocalDateTime
+import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.material3.Button
+import androidx.compose.ui.text.style.TextAlign
+import dev.yuuge7.gallery.ui.Route
 
 @Composable
 fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Composable () -> Unit) {
@@ -74,9 +82,10 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
     val list = items
 
     // Built off the main thread: it walks the whole library on every change.
-    val memories by produceState(emptyList<Memory>(), list, settings.showMemories) {
+    val today = rememberToday()
+    val memories by produceState(emptyList<Memory>(), list, settings.showMemories, today) {
         value = if (list == null || !settings.showMemories) emptyList()
-        else withContext(Dispatchers.Default) { Memories.build(list, LocalDate.now()) }
+        else withContext(Dispatchers.Default) { Memories.build(list, today) }
     }
 
     // Memories are built after the grid first shows. The grid keeps its first item ("Today")
@@ -130,7 +139,17 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
                     .padding(padding), contentAlignment = Alignment.Center
             ) { CircularProgressIndicator() }
 
-            list.isEmpty() -> EmptyState(Modifier.padding(padding))
+            list.isEmpty() -> {
+                val library by container.media.media.collectAsStateWithLifecycle()
+                EmptyState(
+                    partialAccess = partialAccess,
+                    onManageAccess = onManageAccess,
+                    // Everything is in folders kept out of Photos: say so, instead of "No photos yet".
+                    allHidden = !library.isNullOrEmpty(),
+                    onOpenSettings = { appState.push(Route.Settings) },
+                    modifier = Modifier.padding(padding),
+                )
+            }
 
             else -> {
                 val leadingCount = (if (partialAccess) 1 else 0) + (if (memories.isNotEmpty()) 1 else 0)
@@ -231,7 +250,13 @@ private fun PartialAccessBanner(onManage: () -> Unit) {
 }
 
 @Composable
-private fun EmptyState(modifier: Modifier = Modifier) {
+private fun EmptyState(
+    partialAccess: Boolean,
+    onManageAccess: () -> Unit,
+    allHidden: Boolean,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier
             .fillMaxSize()
@@ -246,13 +271,49 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             modifier = Modifier.size(72.dp),
         )
         Spacer(Modifier.height(16.dp))
-        Text("No photos yet", style = MaterialTheme.typography.titleMedium)
+        val (title, text) = when {
+            allHidden -> "All folders are hidden" to "Every device folder is kept out of Photos. Choose which ones to show in Settings."
+            partialAccess -> "No photos selected" to "Gallery can only see the photos and videos you chose. Allow access to all of them, or select more."
+            else -> "No photos yet" to "Photos and videos you take or save will show up here."
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Photos and videos you take or save will show up here.",
+            text,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.width(0.dp))
+        when {
+            allHidden -> {
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onOpenSettings) { Text("Open settings") }
+            }
+            partialAccess -> {
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onManageAccess) { Text("Manage access") }
+            }
+        }
     }
+}
+
+/** Today's date, updated when the day changes (Memories are "on this day"). */
+@Composable
+private fun rememberToday(): LocalDate {
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = LocalDateTime.now()
+            val nextDay = now.toLocalDate().plusDays(1).atStartOfDay()
+            delay(Duration.between(now, nextDay).toMillis() + 1_000)
+            today = LocalDate.now()
+        }
+    }
+    // Also catch up after the app was in the background across midnight.
+    LifecycleResumeEffect(Unit) {
+        val now = LocalDate.now()
+        if (now != today) today = now
+        onPauseOrDispose { }
+    }
+    return today
 }

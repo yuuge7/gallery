@@ -85,6 +85,21 @@ data class EditParams(
 }
 
 object EditOps {
+    /** Full-size bitmaps alive at once while [render] runs (see there), plus headroom. */
+    private const val RENDER_COPIES = 2.5
+
+    /**
+     * Longest side to decode a [width]×[height] photo at for saving: full size when the heap can
+     * hold the render, else as large as fits. [freeBytes] is the memory the render may use.
+     */
+    fun saveDecodeSide(width: Int, height: Int, freeBytes: Long): Int {
+        if (width <= 0 || height <= 0) return 4096
+        val budgetPixels = (freeBytes * 0.8 / (4 * RENDER_COPIES)).coerceAtLeast(1.0)
+        val pixels = width.toDouble() * height
+        val scale = minOf(1.0, kotlin.math.sqrt(budgetPixels / pixels))
+        return (maxOf(width, height) * scale).toInt().coerceAtLeast(1)
+    }
+
     /** Combined color matrix: filter (blended by strength) then adjustments. */
     fun colorMatrix(p: EditParams): ColorMatrix {
         val m = blend(ColorMatrix(), p.filter.matrix(), p.filterStrength)
@@ -120,13 +135,20 @@ object EditOps {
         return Bitmap.createBitmap(src, l, t, r - l, b - t)
     }
 
-    /** Full render for saving. */
+    /**
+     * Full render for saving. Takes ownership of [src]: every intermediate bitmap is recycled as soon
+     * as the next step has been made from it, so at most two full-size bitmaps exist at a time.
+     */
     fun render(src: Bitmap, p: EditParams): Bitmap {
-        val geometry = crop(transform(src, p.quarterTurns, p.flip), p.crop)
+        val turned = transform(src, p.quarterTurns, p.flip)
+        if (turned !== src) src.recycle()
+        val geometry = crop(turned, p.crop)
+        if (geometry !== turned) turned.recycle()
         val out = createBitmap(geometry.width, geometry.height)
         val canvas = Canvas(out)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(colorMatrix(p)) }
         canvas.drawBitmap(geometry, 0f, 0f, paint)
+        geometry.recycle()
         val v = p.value(Adjust.Vignette)
         if (v != 0f) drawVignette(canvas, out.width.toFloat(), out.height.toFloat(), v)
         return out

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
@@ -93,12 +95,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -163,7 +167,12 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     fun zoomOf(id: Long) = zoomStates.getOrPut(id) { ZoomState() }
     val currentZoomed = current?.let { zoomOf(it.id).isZoomed } ?: false
 
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
+    // A keyboard left open by the screen underneath (e.g. Search) would cover the bottom actions.
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        keyboard?.hide()
+        progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+    }
 
     fun close() {
         if (closing) return
@@ -227,10 +236,15 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var muted by remember { mutableStateOf(false) }
+    var videoError by remember { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                videoError = true
             }
 
             override fun onRenderedFirstFrame() {
@@ -245,6 +259,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     }
     LaunchedEffect(current?.id) {
         firstFrame = false
+        videoError = false
         position = 0
         duration = current?.durationMs ?: 0
         if (current?.isVideo == true) {
@@ -268,8 +283,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         onPauseOrDispose { player.pause() }
     }
     val view = LocalView.current
-    DisposableEffect(playing) {
-        view.keepScreenOn = playing
+    DisposableEffect(playing, slideshow) {
+        view.keepScreenOn = playing || slideshow
         onDispose { view.keepScreenOn = false }
     }
 
@@ -391,6 +406,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         isCurrent = isCurrent,
                         player = player,
                         showPoster = !isCurrent || !firstFrame,
+                        error = isCurrent && videoError,
                         zoom = zoom,
                         onTap = onTap,
                         onVDrag = onVDrag,
@@ -666,6 +682,7 @@ private fun VideoPage(
     isCurrent: Boolean,
     player: ExoPlayer,
     showPoster: Boolean,
+    error: Boolean,
     zoom: ZoomState,
     onTap: () -> Unit,
     onVDrag: (Float) -> Unit,
@@ -696,7 +713,19 @@ private fun VideoPage(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (!isCurrent) {
+        if (error) {
+            Column(
+                Modifier
+                    .align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Outlined.ErrorOutline, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("Can't play this video", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else if (!isCurrent) {
             Box(
                 Modifier
                     .align(Alignment.Center)

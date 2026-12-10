@@ -34,8 +34,8 @@ class AppContainer(context: Context) {
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 
-    val searchIndex = SearchIndex(searchDb.labelDao(), media.media, appScope)
-    val people = People(searchDb.faceDao(), media.media, appScope)
+    val searchIndex = SearchIndex(searchDb, media.media, appScope)
+    val people = People(searchDb, media.media, appScope)
 
     /** The Photos tab: everything except folders the user chose to keep out of it. */
     val timeline: StateFlow<List<MediaItem>?> = combine(media.media, settings.loaded) { items, s ->

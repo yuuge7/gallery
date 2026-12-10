@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data.search
 
 import android.content.Context
+import android.util.Log
 import android.util.Size
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -16,6 +17,9 @@ import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
+import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.mediaAccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
@@ -26,6 +30,9 @@ import kotlinx.coroutines.flow.first
 class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // With limited access the library is only what the user picked: indexing it would make
+        // every other photo look deleted and throw its labels away.
+        if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.labelDao()
         val labeler = lazy {
@@ -36,8 +43,7 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
             repeat(MAX_PASSES) {
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
-                val liveIds = images.mapTo(HashSet()) { it.id }
-                val gone = indexed.keys.filter { it !in liveIds }
+                val gone = container.media.goneIds(indexed.keys, images)
                 if (gone.isNotEmpty()) dao.forget(gone)
 
                 val todo = images.filter { indexed[it.id] != it.dateModified }
@@ -55,23 +61,29 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val resolver = applicationContext.contentResolver
         todo.forEachIndexed { i, item ->
             if (isStopped) return false
-            val labels = runCatching {
+            val labels = try {
                 val bitmap = resolver.loadThumbnail(item.uri, Size(INPUT_PX, INPUT_PX), null)
                 try {
                     labeler.process(InputImage.fromBitmap(bitmap, 0)).await()
                 } finally {
                     bitmap.recycle()
                 }
-            }.getOrNull()
-            if (labels != null) {
-                dao.replace(item.id, item.dateModified, labels.map { LabelEntity(item.id, it.text, it.confidence) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Unreadable or broken file: record it with no labels, so every later pass doesn't
+                // try it again. An edit (new dateModified) gets it another look.
+                Log.w(TAG, "Labeling failed for ${item.id}", e)
+                emptyList()
             }
+            dao.replace(item.id, item.dateModified, labels.map { LabelEntity(item.id, it.text, it.confidence) })
             if (i % 10 == 0) setProgress(workDataOf(KEY_DONE to i, KEY_TOTAL to todo.size))
         }
         return true
     }
 
     companion object {
+        private const val TAG = "LabelIndexWorker"
         const val WORK_NAME = "label-index"
         const val KEY_DONE = "done"
         const val KEY_TOTAL = "total"

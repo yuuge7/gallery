@@ -66,6 +66,8 @@ data class Album(
     val relativePath: String,
     val count: Int,
     val cover: MediaItem,
+    /** Next newest items, shown instead of [cover] when it can't be decoded. */
+    val fallbacks: List<MediaItem> = emptyList(),
 )
 
 /** Where a grid or viewer takes its items from. */
@@ -83,7 +85,7 @@ sealed interface MediaSource {
 
 fun List<MediaItem>.toAlbums(): List<Album> =
     groupBy { it.bucketId }
-        .map { (id, list) -> Album(id, list[0].bucketName, list[0].relativePath, list.size, list[0]) }
+        .map { (id, list) -> Album(id, list[0].bucketName, list[0].relativePath, list.size, list[0], list.subList(1, minOf(list.size, 9)).toList()) }
         .sortedWith(
             compareBy<Album> {
                 when {

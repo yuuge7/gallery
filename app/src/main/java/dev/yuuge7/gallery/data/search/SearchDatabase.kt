@@ -32,7 +32,7 @@ data class IndexedEntity(@PrimaryKey val mediaId: Long, val dateModified: Long)
 @Dao
 abstract class LabelDao {
     @Query("SELECT * FROM labels")
-    abstract fun observeLabels(): Flow<List<LabelEntity>>
+    abstract suspend fun allLabels(): List<LabelEntity>
 
     @Query("SELECT * FROM indexed")
     abstract suspend fun indexed(): List<IndexedEntity>

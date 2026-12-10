@@ -11,6 +11,10 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.yuuge7.gallery.data.MediaItem
 
 /**
@@ -22,13 +26,17 @@ class ExternalViewerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val item = externalItem(this, intent)
-        if (item == null) {
-            Toast.makeText(this, "Can't open this file", Toast.LENGTH_SHORT).show()
-            finish()
-            return
+        // Reading the file can be slow (a cloud provider may download it first): never on the main
+        // thread. The screen stays black until it is known what to show.
+        lifecycleScope.launch {
+            val item = withContext(Dispatchers.IO) { externalItem(this@ExternalViewerActivity, intent) }
+            if (item == null) {
+                Toast.makeText(this@ExternalViewerActivity, "Can't open this file", Toast.LENGTH_SHORT).show()
+                finish()
+            } else {
+                setGalleryContent(external = item)
+            }
         }
-        setGalleryContent(external = item)
     }
 }
 

@@ -146,8 +146,9 @@ private fun Library(appState: AppState) {
     }
     // Index at start and again whenever the library changes (new photo, edit, delete). The workers
     // are incremental and unique (KEEP), so a burst of changes costs at most one extra quick pass.
+    // Only with full access: with limited access the rest of the library would look deleted.
     LaunchedEffect(access, settings.labelIndexing, settings.faceGrouping) {
-        if (access == MediaAccess.None || !(settings.labelIndexing || settings.faceGrouping)) return@LaunchedEffect
+        if (access != MediaAccess.Full || !(settings.labelIndexing || settings.faceGrouping)) return@LaunchedEffect
         container.media.media.filterNotNull().debounce(2_000).collect {
             if (settings.labelIndexing) LabelIndexWorker.enqueue(context)
             if (settings.faceGrouping) FaceIndexWorker.enqueue(context)
