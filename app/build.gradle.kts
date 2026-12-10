@@ -81,7 +81,7 @@ android {
         unitTests.isReturnDefaultValues = true
         // FaceGroupingReplay: -Pfaces.replay=<dir with a faces.bin exported from a device>.
         unitTests.all { test ->
-            listOf("faces.replay", "faces.params", "faces.out").forEach { key ->
+            listOf("faces.replay", "faces.params", "faces.out", "faces.dim").forEach { key ->
                 providers.gradleProperty(key).orNull?.let { test.systemProperty(key, it) }
             }
         }

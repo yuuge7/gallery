@@ -18,15 +18,21 @@ import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.data.decodeBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
 
 /**
- * Finds faces in every photo (ML Kit, on-device), embeds them (MobileFaceNet, on-device) and
+ * Finds faces in every photo (ML Kit, on-device), embeds them (AdaFace, on-device) and
  * groups similar faces into people. Incremental: only new or edited photos are processed.
+ * Several photos are decoded and searched at once; embedding runs one face at a time.
  */
 class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -41,6 +47,11 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if ((dao.meta(KEY_DETECTION) ?: 0L) < DETECTION_VERSION) {
                 dao.invalidateIndexed()
                 dao.setMeta(FaceMetaEntity(KEY_DETECTION, DETECTION_VERSION))
+            }
+            // New face model: only photos that had faces need another look (detection is the same).
+            if ((dao.meta(KEY_EMBEDDING) ?: 0L) < EMBEDDING_VERSION) {
+                dao.invalidateWithFaces()
+                dao.setMeta(FaceMetaEntity(KEY_EMBEDDING, EMBEDDING_VERSION))
             }
             repeat(MAX_PASSES) {
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
@@ -62,14 +73,31 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 }
                 val d = detector ?: newDetector().also { detector = it }
                 val e = embedder ?: FaceEmbedder(applicationContext).also { embedder = it }
-                todo.forEachIndexed { i, item ->
-                    if (isStopped) return Result.retry()
-                    val faces = runCatching { detect(item, d, e) }.getOrDefault(emptyList())
-                    dao.replace(item.id, item.dateModified, faces)
-                    // Group as we go so People fills in while indexing runs.
-                    if (i % 25 == 24) cluster(dao, unclear = false)
-                    if (i % 5 == 0) setProgress(workDataOf(KEY_DONE to i, KEY_TOTAL to todo.size))
+                val embedLock = Mutex()
+                val done = AtomicInteger()
+                val gate = Semaphore(PARALLEL)
+                coroutineScope {
+                    for (item in todo) {
+                        gate.acquire()
+                        if (isStopped) {
+                            gate.release()
+                            break
+                        }
+                        launch(Dispatchers.Default) {
+                            try {
+                                val faces = runCatching { detect(item, d, e, embedLock) }.getOrDefault(emptyList())
+                                dao.replace(item.id, item.dateModified, faces)
+                                val n = done.incrementAndGet()
+                                // Group as we go so People fills in while indexing runs.
+                                if (n % 50 == 0) cluster(dao, unclear = false)
+                                if (n % 5 == 0) setProgress(workDataOf(KEY_DONE to n, KEY_TOTAL to todo.size))
+                            } finally {
+                                gate.release()
+                            }
+                        }
+                    }
                 }
+                if (isStopped) return Result.retry()
                 cluster(dao)
             }
         } finally {
@@ -88,7 +116,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             .build()
     )
 
-    private suspend fun detect(item: MediaItem, detector: FaceDetector, embedder: FaceEmbedder): List<FaceEntity> {
+    private suspend fun detect(item: MediaItem, detector: FaceDetector, embedder: FaceEmbedder, embedLock: Mutex): List<FaceEntity> {
         val bitmap = decodeBitmap(applicationContext, item.uri, DECODE_PX)
         try {
             val w = bitmap.width.toFloat()
@@ -100,7 +128,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 .take(MAX_FACES)
             if (faces.isEmpty()) return emptyList()
             val crops = faces.map { FaceEmbedder.alignedCrop(bitmap, it) }
-            val embeddings = crops.chunked(2).flatMap { embedder.embed(it[0], it.getOrNull(1)) }
+            val embeddings = embedLock.withLock { crops.map(embedder::embed) }
             val sharpness = crops.map(FaceEmbedder::sharpness)
             crops.forEach { it.recycle() }
             return faces.mapIndexed { i, face ->
@@ -147,6 +175,9 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val MAX_FACES = 12
         private const val MAX_PASSES = 3
 
+        /** Photos decoded and searched at once; ML Kit and decoding use their own threads. */
+        private const val PARALLEL = 3
+
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<FaceIndexWorker>()
                 .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
@@ -168,8 +199,12 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val DETECTION_VERSION = 2L
         private const val KEY_DETECTION = "detection_version"
 
+        /** Bump when the embedding model changes: photos with faces are embedded again. */
+        const val EMBEDDING_VERSION = 2L
+        private const val KEY_EMBEDDING = "embedding_version"
+
         /** Bump when grouping changes enough that existing groups should be redone. */
-        const val GROUPING_VERSION = 5L
+        const val GROUPING_VERSION = 6L
         private const val KEY_GROUPING = "grouping_version"
 
         /**
@@ -183,7 +218,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 dao.setMeta(FaceMetaEntity(KEY_GROUPING, GROUPING_VERSION))
                 return
             }
-            val faces = dao.allFaces()
+            val faces = currentFaces(dao)
             val rejected = rejections(dao)
             val byId = HashMap<Long, Group>()
             val groups = dao.people().mapTo(ArrayList()) { p ->
@@ -210,7 +245,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
          * it overlaps most, so names and hidden flags stay with the right faces.
          */
         private suspend fun regroupLocked(dao: FaceDao) {
-            val faces = dao.allFaces()
+            val faces = currentFaces(dao)
             val rejected = rejections(dao)
             val old = dao.people().associateBy { it.id }
             val oldPersonOf = faces.mapNotNull { f -> f.personId?.let { f.id to it } }.toMap()
@@ -245,6 +280,10 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val kept = fresh.mapNotNullTo(HashSet()) { g -> g.id.takeIf { it > 0 } }
             write(dao, fresh, old.keys.filter { it !in kept }, true)
         }
+
+        /** Faces embedded by the current model; ones still waiting to be embedded again are left out. */
+        private suspend fun currentFaces(dao: FaceDao): List<FaceRow> =
+            dao.allFaces().filter { it.embedding.size == FaceEmbedder.BYTES }
 
         private suspend fun rejections(dao: FaceDao): Map<Long, Set<Long>> =
             dao.rejections().groupBy({ it.faceId }, { it.personId }).mapValues { it.value.toSet() }

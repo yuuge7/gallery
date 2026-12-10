@@ -321,6 +321,10 @@ abstract class FaceDao {
     @Query("SELECT COUNT(*) FROM face_indexed WHERE dateModified = -1")
     abstract suspend fun pendingRescans(): Int
 
+    /** Marks photos with faces for another scan, to embed them with a new model. */
+    @Query("UPDATE face_indexed SET dateModified = -1 WHERE mediaId IN (SELECT mediaId FROM faces)")
+    abstract suspend fun invalidateWithFaces()
+
     /** Marks every photo for another face scan (kept faces keep their person, see [replace]). */
     @Query("UPDATE face_indexed SET dateModified = -1")
     abstract suspend fun invalidateIndexed()

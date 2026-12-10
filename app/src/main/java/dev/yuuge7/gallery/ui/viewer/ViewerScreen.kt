@@ -28,6 +28,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -149,6 +154,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var heroFrom by remember { mutableStateOf(appState.thumbBounds[session.startId]) }
     var closing by remember { mutableStateOf(false) }
     var drag by remember { mutableStateOf(Offset.Zero) }
+    // Not `drag == Offset.Zero`: Offset compares float bits, and -0f (from scaling a negative
+    // drag by 0) is not 0f. That left the pager locked after a small upward drag.
+    val dragging = abs(drag.x) > 0.5f || abs(drag.y) > 0.5f
     val dragAnim = remember { Animatable(0f) }
 
     val zoomStates = remember { HashMap<Long, ZoomState>() }
@@ -316,10 +324,27 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                 state = pager,
                 key = { items.getOrNull(it)?.id ?: it },
                 beyondViewportPageCount = 1,
-                userScrollEnabled = !currentZoomed && drag == Offset.Zero && !closing,
+                userScrollEnabled = !currentZoomed && !dragging && !closing,
                 pageSpacing = 16.dp,
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(pager) {
+                        // A press stops the pager's settle animation, and a plain tap doesn't fling
+                        // it again: it would stay between two photos. Finish the settle on release.
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                            scope.launch {
+                                // Give a fling from this release the chance to start first.
+                                repeat(2) { withFrameNanos { } }
+                                if (!pager.isScrollInProgress && abs(pager.currentPageOffsetFraction) > 0.001f) {
+                                    pager.animateScrollToPage(pager.currentPage)
+                                }
+                            }
+                        }
+                    }
                     .graphicsLayer {
                         alpha = when {
                             heroActive -> 0f
@@ -350,8 +375,12 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                             if (drag.y < -threshold / 2 || vy < -2500f) showDetails = true
                             scope.launch {
                                 val start = drag
-                                dragAnim.snapTo(1f)
-                                dragAnim.animateTo(0f, tween(200)) { drag = start * value }
+                                try {
+                                    dragAnim.snapTo(1f)
+                                    dragAnim.animateTo(0f, tween(200)) { drag = start * value }
+                                } finally {
+                                    drag = Offset.Zero
+                                }
                             }
                         }
                     }
@@ -389,7 +418,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             }
         }
 
-        val chromeVisible = chrome && !heroActive && !closing && drag == Offset.Zero && current != null
+        val chromeVisible = chrome && !heroActive && !closing && !dragging && current != null
         AnimatedVisibility(
             visible = chromeVisible,
             enter = fadeIn(tween(150)),

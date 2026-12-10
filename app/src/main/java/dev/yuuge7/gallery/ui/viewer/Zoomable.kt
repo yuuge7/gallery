@@ -138,63 +138,71 @@ fun Modifier.viewerGestures(
             tracker.addPosition(down.uptimeMillis, down.position)
             var mode = DragMode.Undecided
             var accumulated = Offset.Zero
+            var finished = false
             val slop = viewConfiguration.touchSlop
-            while (true) {
-                val event = awaitPointerEvent()
-                val pressed = event.changes.filter { it.pressed }
-                if (pressed.isEmpty()) break
-                if (pressed.size >= 2 && zoomEnabled &&
-                    (mode == DragMode.Undecided || mode == DragMode.Transform || mode == DragMode.Pan)
-                ) {
-                    mode = DragMode.Transform
-                    zoom.transform(event.calculateCentroid(), event.calculatePan(), event.calculateZoom())
-                    event.changes.forEach { it.consume() }
-                    continue
-                }
-                val change = pressed.first()
-                tracker.addPosition(change.uptimeMillis, change.position)
-                val delta = change.positionChange()
-                when (mode) {
-                    DragMode.Undecided -> {
-                        if (change.isConsumed) {
-                            mode = DragMode.Pager
-                        } else {
-                            accumulated += delta
-                            if (accumulated.getDistance() > slop) {
-                                mode = when {
-                                    zoom.isZoomed -> DragMode.Pan
-                                    abs(accumulated.y) > abs(accumulated.x) -> DragMode.Vertical
-                                    else -> DragMode.Pager
-                                }
-                                when (mode) {
-                                    DragMode.Pan -> {
-                                        zoom.pan(accumulated)
-                                        change.consume()
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.isEmpty()) break
+                    if (pressed.size >= 2 && zoomEnabled &&
+                        (mode == DragMode.Undecided || mode == DragMode.Transform || mode == DragMode.Pan)
+                    ) {
+                        mode = DragMode.Transform
+                        zoom.transform(event.calculateCentroid(), event.calculatePan(), event.calculateZoom())
+                        event.changes.forEach { it.consume() }
+                        continue
+                    }
+                    val change = pressed.first()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    val delta = change.positionChange()
+                    when (mode) {
+                        DragMode.Undecided -> {
+                            if (change.isConsumed) {
+                                mode = DragMode.Pager
+                            } else {
+                                accumulated += delta
+                                if (accumulated.getDistance() > slop) {
+                                    mode = when {
+                                        zoom.isZoomed -> DragMode.Pan
+                                        abs(accumulated.y) > abs(accumulated.x) -> DragMode.Vertical
+                                        else -> DragMode.Pager
                                     }
-                                    DragMode.Vertical -> {
-                                        onVerticalDrag(accumulated.y)
-                                        change.consume()
+                                    when (mode) {
+                                        DragMode.Pan -> {
+                                            zoom.pan(accumulated)
+                                            change.consume()
+                                        }
+                                        DragMode.Vertical -> {
+                                            onVerticalDrag(accumulated.y)
+                                            change.consume()
+                                        }
+                                        else -> Unit
                                     }
-                                    else -> Unit
                                 }
                             }
                         }
+                        DragMode.Transform, DragMode.Pan -> {
+                            if (zoom.isZoomed) zoom.pan(delta)
+                            change.consume()
+                        }
+                        DragMode.Vertical -> {
+                            onVerticalDrag(delta.y)
+                            change.consume()
+                        }
+                        DragMode.Pager -> Unit
                     }
-                    DragMode.Transform, DragMode.Pan -> {
-                        if (zoom.isZoomed) zoom.pan(delta)
-                        change.consume()
-                    }
-                    DragMode.Vertical -> {
-                        onVerticalDrag(delta.y)
-                        change.consume()
-                    }
-                    DragMode.Pager -> Unit
                 }
-            }
-            when (mode) {
-                DragMode.Vertical -> onVerticalDragEnd(tracker.calculateVelocity().y)
-                DragMode.Transform -> if (zoom.scale < 1.05f) scope.launch { zoom.reset() }
-                else -> Unit
+                finished = true
+                when (mode) {
+                    DragMode.Vertical -> onVerticalDragEnd(tracker.calculateVelocity().y)
+                    DragMode.Transform -> if (zoom.scale < 1.05f) scope.launch { zoom.reset() }
+                    else -> Unit
+                }
+            } finally {
+                // Gesture cut off (the page was recomposed with new keys, the viewer closed):
+                // still let go of a vertical drag, or the photo stays half dragged.
+                if (!finished && mode == DragMode.Vertical) onVerticalDragEnd(0f)
             }
         }
     }

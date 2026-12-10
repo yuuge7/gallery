@@ -103,16 +103,17 @@ class FacesTest {
         assertEquals(FaceGrouping.MERGE, p.mergeFor(1, 1), 1e-6f)
         assertEquals(FaceGrouping.MERGE, p.mergeFor(6, 300), 1e-6f)
         assertEquals((FaceGrouping.MERGE + FaceGrouping.MERGE_LARGE) / 2, p.mergeFor(12, 12), 1e-6f)
-        assertTrue(p.mergeFor(100, 300) < 0.51f)
+        assertTrue(p.mergeFor(100, 300) < FaceGrouping.MERGE_LARGE + 0.01f)
     }
 
     @Test
     fun bigPiecesOfOnePersonJoin() {
         // One person in two settings (say, glasses and sunglasses filters): 30 photos each,
         // on average a bit under the small-group bar to each other.
-        val (a, b) = twoPieces(30, 0.59f)
+        val (a, b) = twoPieces(30, 0.39f)
         val cross = link(a, b)
-        assertTrue("cross $cross", cross in 0.515f..0.545f)
+        val p = FaceGrouping.Params()
+        assertTrue("cross $cross", cross > p.mergeFor(30, 30) && cross < FaceGrouping.MERGE)
         val groups = FaceGrouping.groupAll((a + b).shuffled(rnd))
         assertEquals(1, groups.size)
     }
@@ -120,9 +121,9 @@ class FacesTest {
     @Test
     fun smallLookAlikeGroupsStayApart() {
         // Same closeness, but only 4 photos each: too little to trust, so they stay apart.
-        val (a, b) = twoPieces(4, 0.59f)
+        val (a, b) = twoPieces(4, 0.39f)
         val cross = link(a, b)
-        assertTrue("cross $cross", cross in 0.5f..0.55f)
+        assertTrue("cross $cross", cross > FaceGrouping.Params().mergeFor(30, 30) && cross < FaceGrouping.MERGE)
         val groups = FaceGrouping.groupAll((a + b).shuffled(rnd))
         assertEquals(2, groups.size)
     }

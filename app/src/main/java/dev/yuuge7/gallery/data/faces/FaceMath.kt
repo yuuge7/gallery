@@ -218,30 +218,37 @@ class Group(var id: Long, val named: Boolean, dim: Int = 128) {
  * only lists someone seen in at least [People.MIN_PHOTOS] photos) instead of gluing different people together.
  */
 object FaceGrouping {
+    /*
+     * Thresholds are for AdaFace embeddings ([FaceEmbedder]), measured on 5,324 labeled faces
+     * (158 people with 10+ photos, 1,000 strangers): two different people average 0.01; one
+     * stranger pair in 100,000 reaches 0.40; 95% of same-person pairs are above 0.46. Replaying
+     * this grouping there: at 0.35 it puts 99.8% of a person's photo pairs together with one
+     * wrong pair in 5,000; 0.38 keeps a margin for family photos (children, relatives, blur).
+     */
+
     /** Joining a person: average similarity to all of their faces. */
-    const val ASSIGN = 0.55f
+    const val ASSIGN = 0.38f
 
     /** Merging two small people: average similarity between all their faces. */
-    const val MERGE = 0.55f
+    const val MERGE = 0.38f
 
     /**
      * Merging two people who both have many faces. Their average comes from many pairs, so it is
      * steady; and a person seen in many settings (glasses, sunglasses filters, masks, years
-     * apart) averages lower against themselves. Measured on a real library: big pieces of one
-     * person sat at 0.51–0.54, while small look-alike groups also reached 0.52–0.54.
+     * apart) averages lower against themselves.
      */
-    const val MERGE_LARGE = 0.50f
+    const val MERGE_LARGE = 0.32f
 
     /** Up to this many faces in the smaller group the bar is [MERGE]; at twice as many, halfway down. */
     private const val MERGE_SIZE = 6f
 
     /** A face that isn't clear joins someone only when this close; otherwise it stays ungrouped. */
-    const val ASSIGN_UNCLEAR = 0.65f
+    const val ASSIGN_UNCLEAR = 0.50f
 
     /**
-     * Two faces in one photo this similar are the same face repeated, not two people. Measured:
-     * a collage repeating one face scored 0.88–0.98 between copies; different people in one
-     * photo, even relatives, stay far below.
+     * Two faces in one photo this similar are the same face repeated, not two people: a collage
+     * or a sticker sheet repeating one face. Copies score above 0.9; different people stay far
+     * below (one pair of strangers in 100,000 reaches 0.40).
      */
     const val REPEAT = 0.85f
 

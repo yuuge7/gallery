@@ -44,7 +44,8 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
      * Includes people too small for the People lists: they are often the missing photos.
      */
     suspend fun likelySame(personId: Long, limit: Int = 30): List<PersonRow> = withContext(Dispatchers.Default) {
-        val centroids = dao.people().associate { it.id to Embeddings.fromBytes(it.centroid) }
+        val centroids = dao.people().filter { it.centroid.size == FaceEmbedder.BYTES }
+            .associate { it.id to Embeddings.fromBytes(it.centroid) }
         val mine = centroids[personId] ?: return@withContext emptyList()
         all.value.asSequence()
             .filter { it.id != personId && !it.hidden && it.photoCount >= 2 }
@@ -98,7 +99,7 @@ class People(private val dao: FaceDao, private val media: StateFlow<List<MediaIt
     }
 
     private suspend fun recompute(personId: Long) {
-        val faces = dao.facesOf(personId)
+        val faces = dao.facesOf(personId).filter { it.embedding.size == FaceEmbedder.BYTES }
         if (faces.isEmpty()) return
         val sum = FloatArray(FaceEmbedder.DIM)
         faces.forEach { f -> Embeddings.fromBytes(f.embedding).forEachIndexed { i, v -> sum[i] += v } }

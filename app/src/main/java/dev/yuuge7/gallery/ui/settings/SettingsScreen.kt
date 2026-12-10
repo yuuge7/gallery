@@ -217,7 +217,7 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("On-device models") },
                     supportingContent = {
-                        Text("Face grouping: MobileFaceNet (Apache License 2.0), via Qualcomm AI Hub. Face detection and image labels: ML Kit.")
+                        Text("Face grouping: AdaFace IR-18 (Kim et al., 2022), trained on WebFace4M, weights from CVLFace. Face detection and image labels: ML Kit.")
                     },
                 )
             }

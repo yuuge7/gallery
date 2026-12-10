@@ -38,7 +38,7 @@ Gallery is offline by design:
 
 - The app has **no `INTERNET` permission**. The manifest strips it from every library, so no code
   in the app can reach the network.
-- Image labelling (ML Kit) and face recognition (MobileFaceNet on LiteRT) run on bundled models.
+- Image labelling (ML Kit) and face recognition (AdaFace IR-18 on LiteRT) run on bundled models.
   Nothing is downloaded and nothing is uploaded.
 - The library's telemetry service is removed at build time. There are no analytics and no crash
   reporting.
@@ -122,14 +122,14 @@ app/src/main/java/dev/yuuge7/gallery/
 │   ├── SettingsRepository.kt                    DataStore preferences
 │   ├── Memories.kt                              memory selection
 │   ├── search/                                  ML Kit labels, Room index, background worker
-│   └── faces/                                   face detection, MobileFaceNet embeddings, grouping
+│   └── faces/                                   face detection, AdaFace embeddings, grouping
 └── ui/
     ├── GalleryRoot.kt                           tabs, permission flow, background indexing
     ├── grid/  viewer/  editor/                  timeline, full-screen viewer, photo editor
     ├── collections/  album/  people/            albums and people
     ├── search/  memories/  settings/
     └── common/                                  selection, dialogs, shared actions
-app/src/main/assets/models/face_recognizer.tflite   bundled face-embedding model
+app/src/main/assets/models/face_embedder.tflite     bundled face-embedding model
 app/src/test/                                       unit tests
 ```
 
@@ -287,7 +287,10 @@ the wrong key.
 
 ## Acknowledgements
 
-- [MobileFaceNet](https://arxiv.org/abs/1804.07573) (Chen et al.) for face embeddings
+- [AdaFace](https://arxiv.org/abs/2204.00964) (Kim et al.) for face embeddings: the IR-18 model trained on
+  WebFace4M, weights from [CVLFace](https://huggingface.co/minchul/cvlface_adaface_ir18_webface4m),
+  converted to LiteRT with int8 weights. The weights follow the training dataset's terms
+  (WebFace260M: non-commercial research use).
 - [ML Kit](https://developers.google.com/ml-kit) on-device image labelling and face detection
 - [Coil](https://coil-kt.github.io/coil/), [Media3](https://developer.android.com/media/media3),
   [LiteRT](https://ai.google.dev/edge/litert)

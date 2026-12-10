@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -58,13 +59,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import coil3.compose.AsyncImage
 import dev.yuuge7.gallery.data.FaceThumb
+import dev.yuuge7.gallery.data.faces.FaceIndexWorker
 import dev.yuuge7.gallery.data.faces.People
 import dev.yuuge7.gallery.data.faces.PersonRow
 import dev.yuuge7.gallery.ui.LocalAppContainer
@@ -333,7 +339,9 @@ fun PeopleSection(title: String, emptyHint: String?, horizontalPadding: Dp = 16.
     if (people.isEmpty() && emptyHint == null) return
     Column {
         Row(
-            Modifier.padding(start = horizontalPadding, end = horizontalPadding - 12.dp, top = 12.dp),
+            // The button carries its own inner padding, so it may sit closer to the edge than the
+            // title, but never past it (padding can't be negative: Collections passes 0).
+            Modifier.padding(start = horizontalPadding, end = (horizontalPadding - 12.dp).coerceAtLeast(0.dp), top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -397,13 +405,35 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
     val all by container.people.all.collectAsStateWithLifecycle()
     val hidden = remember(all) { all.filter { it.hidden && it.photoCount >= People.MIN_PHOTOS } }
     var showHidden by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(FaceIndexWorker.WORK_NAME) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val running = work.firstOrNull { it.state == WorkInfo.State.RUNNING }
+    val done = running?.progress?.getInt(FaceIndexWorker.KEY_DONE, 0) ?: 0
+    val total = running?.progress?.getInt(FaceIndexWorker.KEY_TOTAL, 0) ?: 0
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("People") },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-            )
+            Column {
+                TopAppBar(
+                    title = { Text("People") },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+                if (total > 0) {
+                    Text(
+                        "Looking for faces: $done of $total photos",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    LinearProgressIndicator(
+                        progress = { done.toFloat() / total },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
         },
         bottomBar = navBar,
     ) { padding ->
