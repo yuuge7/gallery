@@ -79,7 +79,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash ./gradlew connectedDebugAndroidTest
+          # The debug APK carries both ABIs (~165 MB); the default data partition can be too small.
+          disk-size: 6G
+          script: bash ./gradlew connectedDebugAndroidTest --stacktrace
 
       - name: Keep reports
         if: always()
