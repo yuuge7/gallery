@@ -239,7 +239,7 @@ private fun Tabs(appState: AppState, partial: Boolean, onManageAccess: () -> Uni
     when (appState.tab) {
         Tab.Photos -> PhotosScreen(partial, onManageAccess, navBar)
         Tab.Collections -> CollectionsScreen(navBar)
-        Tab.People -> PeopleScreen(navBar)
+        Tab.People -> PeopleScreen(partial, navBar)
         Tab.Search -> SearchScreen(navBar)
     }
 }

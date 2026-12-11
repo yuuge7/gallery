@@ -22,6 +22,8 @@ import dev.yuuge7.gallery.ui.mediaAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Labels every image on-device with ML Kit's bundled model (no download, no network)
@@ -35,6 +37,8 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.labelDao()
+        val enabled = suspend { container.settings.loaded.first().labelIndexing }
+        if (!enabled()) return Result.success()
         val labeler = lazy {
             ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(CONFIDENCE).build())
         }
@@ -44,11 +48,14 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
                 val gone = container.media.goneIds(indexed.keys, images)
-                if (gone.isNotEmpty()) dao.forget(gone)
+                if (gone.isNotEmpty()) writeLock.withLock { if (enabled()) dao.forget(gone) }
 
                 val todo = images.filter { indexed[it.id] != it.dateModified }
                 if (todo.isEmpty()) return Result.success()
-                if (!label(todo, dao, labeler.value)) return Result.retry()
+                if (!label(todo, dao, labeler.value, enabled)) {
+                    // Turned off: nothing left to do. Stopped by the system: go on later.
+                    return if (enabled()) Result.retry() else Result.success()
+                }
             }
         } finally {
             if (labeler.isInitialized()) labeler.value.close()
@@ -56,8 +63,8 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         return Result.success()
     }
 
-    /** False when the worker was stopped part way. */
-    private suspend fun label(todo: List<MediaItem>, dao: LabelDao, labeler: ImageLabeler): Boolean {
+    /** False when the worker was stopped part way, or the setting was turned off. */
+    private suspend fun label(todo: List<MediaItem>, dao: LabelDao, labeler: ImageLabeler, enabled: suspend () -> Boolean): Boolean {
         val resolver = applicationContext.contentResolver
         todo.forEachIndexed { i, item ->
             if (isStopped) return false
@@ -76,7 +83,11 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 Log.w(TAG, "Labeling failed for ${item.id}", e)
                 emptyList()
             }
-            dao.replace(item.id, item.dateModified, labels.map { LabelEntity(item.id, it.text, it.confidence) })
+            // Checked under the lock "Turn off and delete" takes, so no label lands after the wipe.
+            val written = writeLock.withLock {
+                enabled() && run { dao.replace(item.id, item.dateModified, labels.map { LabelEntity(item.id, it.text, it.confidence) }); true }
+            }
+            if (!written) return false
             if (i % 10 == 0) setProgress(workDataOf(KEY_DONE to i, KEY_TOTAL to todo.size))
         }
         return true
@@ -90,6 +101,12 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         private const val CONFIDENCE = 0.7f
         private const val INPUT_PX = 384
         private const val MAX_PASSES = 3
+
+        /**
+         * Held for every write to the label tables. Deleting all labels takes it too, after the
+         * setting is off, so a worker still finishing a photo can't write it back afterwards.
+         */
+        val writeLock = Mutex()
 
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<LabelIndexWorker>()

@@ -58,6 +58,15 @@ data class MediaItem(
 
     val extension: String get() = displayName.substringAfterLast('.', "")
     val baseName: String get() = displayName.substringBeforeLast('.')
+
+    companion object {
+        /** Just enough of an item for its [uri]: for requests on items no longer in the library list. */
+        fun stub(id: Long, isVideo: Boolean) = MediaItem(
+            id = id, displayName = "", mimeType = "", dateTaken = 0, dateAdded = 0, dateModified = 0, size = 0,
+            width = 0, height = 0, orientation = 0, durationMs = 0, bucketId = -1, bucketName = "", relativePath = "",
+            isFavorite = false, isVideo = isVideo,
+        )
+    }
 }
 
 data class Album(

@@ -28,8 +28,23 @@ class People(
     private val dao = db.faceDao()
 
     // Throttled: while faces are indexed, every photo writes to these tables.
-    val all: StateFlow<List<PersonRow>> = db.throttledQuery("people", "faces", "face_indexed", periodMs = 1_000) { dao.peopleRows() }
-        .combine(enabled) { rows, on -> if (on) rows else emptyList() }
+    private val stored = db.throttledQuery("people", "faces", "face_indexed", periodMs = 1_000) {
+        dao.peopleRows() to dao.personMedia()
+    }
+
+    /**
+     * Everyone, with photo counts taken from the photos Gallery can see now: not the trash, and with
+     * limited access only the photos the user picked. Null until first read, so a page about one
+     * person can tell "not loaded yet" from "gone".
+     */
+    val loaded: StateFlow<List<PersonRow>?> = combine(stored, media, enabled) { (rows, links), items, on ->
+        if (on) PeopleCounts.live(rows, links, items?.mapTo(HashSet()) { it.id }) else emptyList()
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val all: StateFlow<List<PersonRow>> = loaded
+        .map { it.orEmpty() }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** What the People rows show: not hidden, seen in at least [MIN_PHOTOS] photos. */
@@ -70,12 +85,13 @@ class People(
             .toList()
     }
 
-    /** People found in one photo, left to right. */
+    /** People found in one photo, left to right: only those the People lists show. */
     fun inPhoto(mediaId: Long): Flow<List<PersonRow>> =
-        dao.observePeopleIn(mediaId, MIN_PHOTOS)
-            .combine(enabled) { rows, on -> if (on) rows.distinctBy { it.id } else emptyList() }
-
-    fun person(personId: Long): Flow<PersonRow?> = all.map { list -> list.firstOrNull { it.id == personId } }
+        dao.observePeopleIn(mediaId, 1)
+            .combine(visible) { rows, shown ->
+                val ids = shown.mapTo(HashSet()) { it.id }
+                rows.filter { it.id in ids }.distinctBy { it.id }
+            }
 
     private val lock get() = FaceIndexWorker.lock
 
@@ -111,7 +127,7 @@ class People(
      * Deletes everything face grouping stored on the device: faces (their embeddings), people,
      * names and "not this person" answers. Turning the setting on again starts from scratch.
      */
-    suspend fun deleteAll() = lock.withLock { dao.deleteAll() }
+    suspend fun deleteAll() = lock.withLock { FaceIndexWorker.writeLock.withLock { dao.deleteAll() } }
 
     /** Forgets all groups and names, then regroups the faces already found. */
     suspend fun reset() = lock.withLock {
@@ -130,5 +146,22 @@ class People(
 
     companion object {
         const val MIN_PHOTOS = 5
+    }
+}
+
+object PeopleCounts {
+    /**
+     * [rows] with each person's photo count taken from [links] (who is in which photo), counting only
+     * photos in [live]; ordered named first, then most photos. Null [live] (library not read yet)
+     * keeps the stored counts.
+     */
+    fun live(rows: List<PersonRow>, links: List<PersonMedia>, live: Set<Long>?): List<PersonRow> {
+        if (live == null) return rows
+        val counts = HashMap<Long, Int>()
+        for (link in links.distinct()) {
+            if (link.mediaId in live) counts.merge(link.personId, 1, Int::plus)
+        }
+        return rows.map { it.copy(photoCount = counts[it.id] ?: 0) }
+            .sortedWith(compareBy<PersonRow> { it.name == null }.thenByDescending { it.photoCount })
     }
 }

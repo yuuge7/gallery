@@ -32,8 +32,12 @@ class AppContainer(context: Context) {
     val settings = SettingsRepository(context, appScope)
 
     val searchDb: SearchDatabase = Room.databaseBuilder(context, SearchDatabase::class.java, "search.db")
-        .addMigrations(SearchDatabase.MIGRATION_2_3)
-        .fallbackToDestructiveMigration(dropAllTables = true)
+        .addMigrations(*SearchDatabase.MIGRATIONS)
+        // Only the pre-schema version 1 may be rebuilt. A later version without a migration fails
+        // loudly in testing (SearchDatabaseTest, MigrationTest) instead of silently wiping names.
+        .fallbackToDestructiveMigrationFrom(dropAllTables = true, SearchDatabase.LAST_REBUILT_VERSION)
+        // An older app can't read a newer schema at all (a sideloaded downgrade): start over then.
+        .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
         .build()
 
     val searchIndex = SearchIndex(searchDb, media.media, settings.loaded.map { it.labelIndexing }.distinctUntilChanged(), appScope)

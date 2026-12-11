@@ -25,6 +25,9 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
@@ -38,25 +41,111 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
+
+/**
+ * What a confirmation request does once Android approves it. Kept as plain text with the request,
+ * so a request answered after Android ended the process (while its dialog was open) still finishes.
+ */
+internal sealed interface RequestKind {
+    data object Trash : RequestKind
+    data object Restore : RequestKind
+    /** "Undo" after a move to trash. */
+    data object Untrash : RequestKind
+    data object Delete : RequestKind
+    data class Favorite(val on: Boolean) : RequestKind
+    data class Move(val relativePath: String) : RequestKind
+    data class Rename(val name: String) : RequestKind
+
+    /** Needs the full items (names, folders), not only their ids. */
+    val needsDetails: Boolean get() = this is Move || this is Rename
+
+    fun encode(): String = when (this) {
+        Trash -> "trash"
+        Restore -> "restore"
+        Untrash -> "untrash"
+        Delete -> "delete"
+        is Favorite -> "favorite:$on"
+        is Move -> "move:$relativePath"
+        is Rename -> "rename:$name"
+    }
+
+    companion object {
+        fun decode(value: String): RequestKind? = when {
+            value == "trash" -> Trash
+            value == "restore" -> Restore
+            value == "untrash" -> Untrash
+            value == "delete" -> Delete
+            value.startsWith("favorite:") -> value.removePrefix("favorite:").toBooleanStrictOrNull()?.let(::Favorite)
+            value.startsWith("move:") -> Move(value.removePrefix("move:"))
+            value.startsWith("rename:") -> Rename(value.removePrefix("rename:"))
+            else -> null
+        }
+    }
+}
 
 /**
  * A system confirmation request split into chunks (MediaStore takes at most
  * [MediaActions.MAX_PER_REQUEST] items per request), launched one after another.
  */
 internal class ChunkedRequest(
+    val kind: RequestKind,
     val chunks: List<List<MediaItem>>,
-    val build: (List<MediaItem>) -> IntentSender,
-    val onApproved: suspend (applied: List<MediaItem>) -> Unit,
+    /** How many items the user acted on (for "3 of 5 items" messages). */
+    val total: Int,
+    val onDone: () -> Unit,
+    /** The items, written down so the request can finish after process death (see [Pending.Saver]). */
+    val file: File,
 ) {
     var next = 0
-    val applied = ArrayList<MediaItem>()
+
+    /** Items whose chunks were approved: always the first [next] chunks. */
+    val applied: List<MediaItem> get() = chunks.take(next).flatten()
 }
+
+/** A [ChunkedRequest] as saved with the activity's state: everything but the items, which are in [file]. */
+internal data class SavedRequest(val kind: RequestKind, val total: Int, val next: Int, val file: File)
 
 internal class Pending {
     var request: ChunkedRequest? = null
+
+    /** A request from before the process was ended, waiting for the result of its open dialog. */
+    var restored: SavedRequest? = null
     var archive: List<MediaItem>? = null
     var archiveDone: (() -> Unit)? = null
+
+    companion object {
+        val Saver: Saver<Pending, Any> = listSaver(
+            save = { p ->
+                val r = p.request?.let { SavedRequest(it.kind, it.total, it.next, it.file) } ?: p.restored
+                if (r == null) emptyList() else listOf(r.kind.encode(), r.total.toString(), r.next.toString(), r.file.path)
+            },
+            restore = { saved ->
+                Pending().apply {
+                    if (saved.size == 4) {
+                        val kind = RequestKind.decode(saved[0])
+                        val total = saved[1].toIntOrNull()
+                        val next = saved[2].toIntOrNull()
+                        if (kind != null && total != null && next != null) restored = SavedRequest(kind, total, next, File(saved[3]))
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** Items of a request, one "id video" line each, in order. */
+internal object RequestFile {
+    fun encode(items: List<MediaItem>): String = items.joinToString("\n") { "${it.id} ${if (it.isVideo) 1 else 0}" }
+
+    fun decode(text: String): List<Pair<Long, Boolean>> = text.lineSequence().mapNotNull { line ->
+        val parts = line.trim().split(' ')
+        val id = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+        id to (parts.getOrNull(1) == "1")
+    }.toList()
 }
 
 /**
@@ -79,18 +168,29 @@ class MediaActions internal constructor(
 
     /**
      * Asks Android to confirm a change to [items]. Big selections go as several requests of at most
-     * [MAX_PER_REQUEST] items (MediaStore refuses more), each confirmed in turn. [onApproved] gets
-     * the items whose requests were approved, also when the user stops part way.
+     * [MAX_PER_REQUEST] items (MediaStore refuses more), each confirmed in turn. What [kind] does
+     * then applies to the items whose requests were approved, also when the user stops part way.
      */
-    private fun request(
-        items: List<MediaItem>,
-        build: (List<MediaItem>) -> IntentSender,
-        onApproved: suspend (applied: List<MediaItem>) -> Unit,
-    ) {
+    private fun request(items: List<MediaItem>, kind: RequestKind, onDone: () -> Unit = {}) {
         if (items.isEmpty()) return
-        val req = ChunkedRequest(items.chunked(MAX_PER_REQUEST), build, onApproved)
+        pending.request?.let { discard(it.file) }
+        pending.restored?.let { discard(it.file) }
+        pending.restored = null
+        val file = File(context.cacheDir, "request-${System.nanoTime()}.txt")
+        val text = RequestFile.encode(items)
+        // Written before the dialog can return: a result after process death reads it back.
+        runCatching { file.writeText(text) }.onFailure { Log.w(TAG, "Couldn't save the request", it) }
+        val req = ChunkedRequest(kind, items.chunked(MAX_PER_REQUEST), items.size, onDone, file)
         pending.request = req
         launchNext(req)
+    }
+
+    private fun build(kind: RequestKind, items: List<MediaItem>): IntentSender = when (kind) {
+        RequestKind.Trash -> repo.trashRequest(items, true)
+        RequestKind.Restore, RequestKind.Untrash -> repo.trashRequest(items, false)
+        RequestKind.Delete -> repo.deleteRequest(items)
+        is RequestKind.Favorite -> repo.favoriteRequest(items, kind.on)
+        is RequestKind.Move, is RequestKind.Rename -> repo.writeRequest(items)
     }
 
     /** Launches the next chunk of [req], or finishes it when none is left. */
@@ -101,7 +201,7 @@ class MediaActions internal constructor(
             return
         }
         val sender = try {
-            req.build(req.chunks[req.next])
+            build(req.kind, req.chunks[req.next])
         } catch (e: Exception) {
             Log.w(TAG, "Creating a MediaStore request failed", e)
             message(if (req.chunks.size == 1 && req.chunks[0].size == 1) "Can't change this item" else "Can't change these items")
@@ -113,9 +213,22 @@ class MediaActions internal constructor(
 
     /** Result of the system dialog for the current chunk of the pending request. */
     internal fun onRequestResult(approved: Boolean) {
-        val req = pending.request ?: return
+        pending.request?.let {
+            advance(it, approved)
+            return
+        }
+        // The dialog was open when Android ended the process: pick the request up again.
+        val saved = pending.restored ?: return
+        pending.restored = null
+        scope.launch {
+            val req = revive(saved) ?: return@launch
+            pending.request = req
+            advance(req, approved)
+        }
+    }
+
+    private fun advance(req: ChunkedRequest, approved: Boolean) {
         if (approved) {
-            req.applied += req.chunks[req.next]
             req.next++
             launchNext(req)
         } else {
@@ -125,8 +238,78 @@ class MediaActions internal constructor(
 
     private fun finish(req: ChunkedRequest) {
         if (pending.request === req) pending.request = null
-        val applied = req.applied.toList()
-        if (applied.isNotEmpty()) scope.launch { req.onApproved(applied) }
+        discard(req.file)
+        val applied = req.applied
+        if (applied.isNotEmpty()) scope.launch { approved(req.kind, applied, req.total, req.onDone) }
+    }
+
+    private fun discard(file: File) {
+        scope.launch(Dispatchers.IO) { file.delete() }
+    }
+
+    /**
+     * Rebuilds a request saved before process death, with the same chunks. Items are looked up in
+     * the library again; a move or rename skips items it can't find (it needs their names and folders).
+     */
+    private suspend fun revive(saved: SavedRequest): ChunkedRequest? {
+        val entries = withContext(Dispatchers.IO) { runCatching { RequestFile.decode(saved.file.readText()) }.getOrNull() }
+        if (entries.isNullOrEmpty()) {
+            discard(saved.file)
+            return null
+        }
+        val known = HashMap<Long, MediaItem>()
+        repo.media.filterNotNull().first().associateByTo(known) { it.id }
+        if (saved.kind == RequestKind.Restore || saved.kind == RequestKind.Untrash || saved.kind == RequestKind.Delete) {
+            withTimeoutOrNull(5_000) { repo.trash.filterNotNull().first() }?.associateByTo(known) { it.id }
+        }
+        val chunks = entries.chunked(MAX_PER_REQUEST).map { chunk ->
+            chunk.mapNotNull { (id, video) ->
+                known[id] ?: if (saved.kind.needsDetails) null else MediaItem.stub(id, video)
+            }
+        }
+        return ChunkedRequest(saved.kind, chunks, saved.total, {}, saved.file).also { it.next = saved.next }
+    }
+
+    /** What happens once Android applied (or, for moves and renames, allowed) the change to [applied]. */
+    private suspend fun approved(kind: RequestKind, applied: List<MediaItem>, total: Int, onDone: () -> Unit) {
+        when (kind) {
+            RequestKind.Trash -> {
+                onDone()
+                val result = snackbar.showSnackbar(
+                    count(applied.size, total, "moved to trash", "items moved to trash"),
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Long,
+                )
+                if (result == SnackbarResult.ActionPerformed) request(applied, RequestKind.Untrash)
+            }
+            RequestKind.Untrash -> focus(applied.first().id)
+            RequestKind.Restore -> {
+                onDone()
+                snackbar.showSnackbar(count(applied.size, total, "restored", "items restored"))
+            }
+            RequestKind.Delete -> {
+                onDone()
+                snackbar.showSnackbar(count(applied.size, total, "deleted", "items deleted"))
+            }
+            is RequestKind.Favorite -> {
+                onDone()
+                if (applied.size < total) {
+                    snackbar.showSnackbar("${applied.size} of $total items ${if (kind.on) "added to" else "removed from"} Favorites")
+                } else if (total > 1) {
+                    snackbar.showSnackbar(if (kind.on) "Added to Favorites" else "Removed from Favorites")
+                }
+            }
+            is RequestKind.Move -> {
+                val moved = repo.moveTo(applied, kind.relativePath)
+                onDone()
+                // A move into Download/ makes a new item: let an open viewer follow it.
+                moved.newIds.values.firstOrNull()?.let(focus)
+                snackbar.showSnackbar(result(moved.count, total, "moved", "move", kind.relativePath))
+            }
+            is RequestKind.Rename -> {
+                renameOutcome(kind.name, repo.rename(applied.first(), kind.name))?.let { snackbar.showSnackbar(it) }
+            }
+        }
     }
 
     fun share(items: List<MediaItem>) {
@@ -177,54 +360,17 @@ class MediaActions internal constructor(
     private fun count(applied: Int, total: Int, one: String, many: String) =
         if (applied < total) "$applied of $total $many" else plural(applied, one.replaceFirstChar { it.uppercase() }, many)
 
-    fun trash(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        request(items, { repo.trashRequest(it, true) }) { trashed ->
-            onDone()
-            val result = snackbar.showSnackbar(
-                count(trashed.size, items.size, "moved to trash", "items moved to trash"),
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Long,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                request(trashed, { repo.trashRequest(it, false) }) { restored -> focus(restored.first().id) }
-            }
-        }
-    }
+    fun trash(items: List<MediaItem>, onDone: () -> Unit = {}) = request(items, RequestKind.Trash, onDone)
 
-    fun restore(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        request(items, { repo.trashRequest(it, false) }) { restored ->
-            onDone()
-            snackbar.showSnackbar(count(restored.size, items.size, "restored", "items restored"))
-        }
-    }
+    fun restore(items: List<MediaItem>, onDone: () -> Unit = {}) = request(items, RequestKind.Restore, onDone)
 
-    fun deleteForever(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        request(items, { repo.deleteRequest(it) }) { deleted ->
-            onDone()
-            snackbar.showSnackbar(count(deleted.size, items.size, "deleted", "items deleted"))
-        }
-    }
+    fun deleteForever(items: List<MediaItem>, onDone: () -> Unit = {}) = request(items, RequestKind.Delete, onDone)
 
-    fun setFavorite(items: List<MediaItem>, favorite: Boolean, onDone: () -> Unit = {}) {
-        request(items, { repo.favoriteRequest(it, favorite) }) { changed ->
-            onDone()
-            if (changed.size < items.size) {
-                snackbar.showSnackbar("${changed.size} of ${items.size} items ${if (favorite) "added to" else "removed from"} Favorites")
-            } else if (items.size > 1) {
-                snackbar.showSnackbar(if (favorite) "Added to Favorites" else "Removed from Favorites")
-            }
-        }
-    }
+    fun setFavorite(items: List<MediaItem>, favorite: Boolean, onDone: () -> Unit = {}) =
+        request(items, RequestKind.Favorite(favorite), onDone)
 
-    fun moveTo(items: List<MediaItem>, relativePath: String, onDone: () -> Unit = {}) {
-        request(items, { repo.writeRequest(it) }) { granted ->
-            val moved = repo.moveTo(granted, relativePath)
-            onDone()
-            // A move into Download/ makes a new item: let an open viewer follow it.
-            moved.newIds.values.firstOrNull()?.let(focus)
-            snackbar.showSnackbar(result(moved.count, items.size, "moved", "move", relativePath))
-        }
-    }
+    fun moveTo(items: List<MediaItem>, relativePath: String, onDone: () -> Unit = {}) =
+        request(items, RequestKind.Move(relativePath), onDone)
 
     fun copyTo(items: List<MediaItem>, relativePath: String) {
         if (items.isEmpty()) return
@@ -245,20 +391,13 @@ class MediaActions internal constructor(
     }
 
     fun rename(item: MediaItem, newBaseName: String) {
-        val name = cleanFileName(newBaseName)
-        if (name.isEmpty()) {
-            message("Enter a name with letters or numbers")
+        nameError(newBaseName)?.let {
+            message(it)
             return
         }
+        val name = cleanFileName(newBaseName)
         if (name == item.baseName) return
-        request(listOf(item), { repo.writeRequest(it) }) {
-            val saved = repo.rename(item, name)
-            when {
-                saved == null -> snackbar.showSnackbar("Couldn't rename")
-                // MediaStore picks "name (1)" when the name is taken in that folder.
-                saved.substringBeforeLast('.') != name -> snackbar.showSnackbar("\"$name\" is taken here. Renamed to $saved")
-            }
-        }
+        request(listOf(item), RequestKind.Rename(name))
     }
 
     /**
@@ -367,6 +506,38 @@ class MediaActions internal constructor(
             raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "").trim().trimStart('.').trim()
 
         /**
+         * Longest name the user may type, in UTF-8 bytes. Android allows 255 per file or folder name;
+         * the rest is room for the extension and the " (12)" MediaStore adds when a name is taken.
+         * Longer names would be cut short by MediaStore with a "…" in the middle.
+         */
+        const val MAX_NAME_BYTES = 200
+
+        /** Why [raw] can't be used as a file or folder name; null when it can. */
+        fun nameError(raw: String): String? {
+            val name = cleanFileName(raw)
+            return when {
+                name.isEmpty() -> "Use letters or numbers"
+                name.toByteArray(Charsets.UTF_8).size > MAX_NAME_BYTES -> "Name is too long"
+                else -> null
+            }
+        }
+
+        /**
+         * What to tell the user after renaming to [name] produced [saved] (the full file name, or
+         * null when the rename failed). Null when it worked as asked.
+         */
+        fun renameOutcome(name: String, saved: String?): String? {
+            if (saved == null) return "Couldn't rename"
+            val base = saved.substringBeforeLast('.')
+            return when {
+                base == name -> null
+                // MediaStore picks "name (1)" when the name is taken in that folder.
+                Regex("${Regex.escape(name)} \\(\\d+\\)").matches(base) -> "\"$name\" is taken here. Renamed to $saved"
+                else -> "Renamed to $saved"
+            }
+        }
+
+        /**
          * Only content:// links can be passed to other apps; a file:// one (a file another app opened
          * with Gallery) makes Android throw FileUriExposedException.
          */
@@ -385,7 +556,7 @@ val LocalMediaActions = staticCompositionLocalOf<MediaActions> { error("No Media
 fun rememberMediaActions(repo: MediaRepository, snackbar: SnackbarHostState, focus: (Long) -> Unit): MediaActions {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pending = remember { Pending() }
+    val pending = rememberSaveable(saver = Pending.Saver) { Pending() }
     val holder = remember { arrayOfNulls<MediaActions>(1) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         holder[0]?.onRequestResult(result.resultCode == Activity.RESULT_OK)

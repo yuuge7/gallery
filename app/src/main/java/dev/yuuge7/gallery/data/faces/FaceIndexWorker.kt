@@ -46,6 +46,8 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.faceDao()
+        val enabled = suspend { container.settings.loaded.first().faceGrouping }
+        if (!enabled()) return Result.success()
         var detector: FaceDetector? = null
         var embedder: FaceEmbedder? = null
         try {
@@ -64,7 +66,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
                 val gone = container.media.goneIds(indexed.keys, images)
-                if (gone.isNotEmpty()) {
+                if (gone.isNotEmpty() && enabled()) {
                     lock.withLock {
                         dao.forget(gone)
                         dao.deleteEmptyPeople()
@@ -85,7 +87,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 coroutineScope {
                     for (item in todo) {
                         gate.acquire()
-                        if (isStopped) {
+                        if (isStopped || !enabled()) {
                             gate.release()
                             break
                         }
@@ -102,8 +104,13 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                                 // A failed scan (unreadable file, out of memory) keeps the faces found
                                 // before, with their people; it is only marked done so it isn't retried
                                 // on every pass. An edit (new dateModified) gets it another look.
-                                if (faces != null) dao.replace(item.id, item.dateModified, faces)
-                                else dao.markIndexed(item.id, item.dateModified)
+                                // Checked under the lock "Turn off and delete" takes, so nothing lands after the wipe.
+                                writeLock.withLock {
+                                    if (enabled()) {
+                                        if (faces != null) dao.replace(item.id, item.dateModified, faces)
+                                        else dao.markIndexed(item.id, item.dateModified)
+                                    }
+                                }
                                 val n = done.incrementAndGet()
                                 // Group as we go so People fills in while indexing runs.
                                 if (n % 50 == 0) cluster(dao, unclear = false)
@@ -114,6 +121,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                         }
                     }
                 }
+                if (!enabled()) return Result.success()
                 if (isStopped) return Result.retry()
                 cluster(dao)
             }
@@ -209,6 +217,12 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         /** Serializes grouping with the user's edits (merge, rename, reset). */
         val lock = Mutex()
+
+        /**
+         * Held for each photo's face write. Deleting everything takes it too, after the setting is
+         * off, so a scan still finishing can't write its faces back afterwards.
+         */
+        val writeLock = Mutex()
 
         /** Assigns ungrouped faces to people, then merges people that turned out to be the same. */
         suspend fun cluster(dao: FaceDao, unclear: Boolean = true) = lock.withLock { clusterLocked(dao, unclear) }

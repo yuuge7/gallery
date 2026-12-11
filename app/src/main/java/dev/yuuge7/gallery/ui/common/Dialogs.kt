@@ -138,7 +138,7 @@ fun FolderPickerSheet(
             confirm = "Create",
             onDismiss = { creating = false },
             // The sheet's window covers the app's snackbar, so say what's wrong in the dialog itself.
-            error = { if (MediaActions.cleanFileName(it).isEmpty()) "Use letters or numbers" else null },
+            error = { MediaActions.nameError(it) },
             onConfirm = { name ->
                 creating = false
                 onPick("Pictures/${MediaActions.cleanFileName(name)}/", move)

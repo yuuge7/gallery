@@ -161,6 +161,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.work.testing)
     constraints {
         // Lifecycle brings 1.7.3 into the app; room-testing (MigrationTest) needs 1.8.x. The test APK
         // runs on the app's copy, so the app must carry the newer one (same API, unused code is stripped).

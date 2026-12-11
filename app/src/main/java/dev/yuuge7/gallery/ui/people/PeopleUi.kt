@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.mediaAccess
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -147,8 +149,11 @@ fun PersonScreen(personId: Long) {
     val container = LocalAppContainer.current
     val actions = LocalMediaActions.current
     val people = container.people
-    val personFlow = remember(personId) { people.person(personId) }
-    val person by personFlow.collectAsStateWithLifecycle(initialValue = null)
+    // One source for both "who" and "loaded yet", so a page whose person is gone leaves at once and
+    // a restored page never leaves before the people are read.
+    val rows by people.loaded.collectAsStateWithLifecycle()
+    val loaded = rows != null
+    val person = rows?.firstOrNull { it.id == personId }
     val mediaFlow = remember(personId) { people.mediaOf(personId) }
     val items by mediaFlow.collectAsStateWithLifecycle(initialValue = null)
     var selection by remember { mutableStateOf(emptySet<Long>()) }
@@ -159,10 +164,11 @@ fun PersonScreen(personId: Long) {
     val gridState = rememberLazyGridState()
     val list = items
 
-    // The person can disappear (merged elsewhere, all photos removed); leave the page then.
-    LaunchedEffect(person) {
+    // The person can disappear (merged elsewhere, all photos removed, face grouping turned off, or
+    // gone while the app was closed and this page restored); leave the page then.
+    LaunchedEffect(person, loaded) {
         if (person != null) seen = true
-        else if (seen) appState.pop()
+        else if (seen || loaded) appState.pop()
     }
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
 
@@ -245,7 +251,7 @@ fun PersonScreen(personId: Long) {
                 onSelectionChange = { selection = it },
                 onOpen = { appState.openViewer(mediaFlow, list, it) },
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
-                leadingCount = 1,
+                leadingCount = if (list.isEmpty()) 2 else 1,
                 leading = {
                     item(key = "person-header", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
@@ -268,6 +274,20 @@ fun PersonScreen(personId: Long) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                    }
+                    if (list.isEmpty()) {
+                        item(key = "person-empty", span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                "None of this person's photos can be shown: they are in the trash, or Gallery " +
+                                    "can only see the photos you picked.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                            )
                         }
                     }
                 },
@@ -334,7 +354,10 @@ fun PeopleSection(title: String, emptyHint: String?, horizontalPadding: Dp = 16.
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
     val people by container.people.visible.collectAsStateWithLifecycle()
-    if (people.isEmpty() && emptyHint == null) return
+    // With limited access only people in the picked photos can show: say that, not "finding faces".
+    val partial = mediaAccess(LocalContext.current) == MediaAccess.Partial
+    val hint = if (partial && emptyHint != null) "Allow access to all photos to see the people in them." else emptyHint
+    if (people.isEmpty() && hint == null) return
     Column {
         Row(
             // The button carries its own inner padding, so it may sit closer to the edge than the
@@ -348,7 +371,7 @@ fun PeopleSection(title: String, emptyHint: String?, horizontalPadding: Dp = 16.
         Spacer(Modifier.height(4.dp))
         if (people.isEmpty()) {
             Text(
-                emptyHint.orEmpty(),
+                hint.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = horizontalPadding),
@@ -395,7 +418,7 @@ fun PersonTile(person: PersonRow, avatar: Dp = 88.dp, onOpen: () -> Unit) {
 
 /** The People tab: everyone seen in at least [People.MIN_PHOTOS] photos. */
 @Composable
-fun PeopleScreen(navBar: @Composable () -> Unit) {
+fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -403,7 +426,7 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
     val all by container.people.all.collectAsStateWithLifecycle()
     val hidden = remember(all) { all.filter { it.hidden && it.photoCount >= People.MIN_PHOTOS } }
     // Groups too small to list yet, so a face found in 2-4 photos isn't simply missing without a word.
-    val small = remember(all) { all.count { !it.hidden && it.photoCount < People.MIN_PHOTOS } }
+    val small = remember(all) { all.count { !it.hidden && it.photoCount in 1 until People.MIN_PHOTOS } }
     var showHidden by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(FaceIndexWorker.WORK_NAME) }
@@ -419,6 +442,15 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
                     title = { Text("People") },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
+                if (partial) {
+                    // Counts and lists cover only the photos the user picked; say so.
+                    Text(
+                        "Gallery can only see the photos you picked, so only the people in them are shown.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
                 if (total > 0) {
                     Text(
                         "Looking for faces: $done of $total photos",
@@ -446,8 +478,11 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (settings.faceGrouping) "Gallery is finding faces on this device. Everyone seen in at least ${People.MIN_PHOTOS} photos will show up here."
-                    else "Turn on \"Group similar faces\" in Settings to see people here.",
+                    when {
+                        !settings.faceGrouping -> "Turn on \"Group similar faces\" in Settings to see people here."
+                        partial -> "Allow access to all photos to see the people in them."
+                        else -> "Gallery is finding faces on this device. Everyone seen in at least ${People.MIN_PHOTOS} photos will show up here."
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

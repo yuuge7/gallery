@@ -97,7 +97,7 @@ abstract class LabelDao {
     // Mostly derived data (re-indexable), but people's names, hidden flags and "not this person"
     // answers are the user's: migrate when possible, rebuild only when no migration exists.
     // Schemas are exported to app/schemas; MigrationTest checks every migration against them.
-    version = 3,
+    version = SearchDatabase.VERSION,
     exportSchema = true,
 )
 abstract class SearchDatabase : RoomDatabase() {
@@ -105,6 +105,15 @@ abstract class SearchDatabase : RoomDatabase() {
     abstract fun faceDao(): FaceDao
 
     companion object {
+        /** Bump with a new migration in [MIGRATIONS] (SearchDatabaseTest checks there is one). */
+        const val VERSION = 3
+
+        /**
+         * Version 1 predates exported schemas and held only re-indexable data: it may be rebuilt.
+         * Every later version holds names and answers the user gave, so it must be migrated.
+         */
+        const val LAST_REBUILT_VERSION = 1
+
         /** "Not this person" moves from a per-face flag to its own table, so the face can find its real person. */
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(connection: SQLiteConnection) {
@@ -123,5 +132,8 @@ abstract class SearchDatabase : RoomDatabase() {
                 connection.execSQL("ALTER TABLE faces ADD COLUMN `sharpness` REAL NOT NULL DEFAULT -1")
             }
         }
+
+        /** Every migration, oldest first. */
+        val MIGRATIONS = arrayOf(MIGRATION_2_3)
     }
 }

@@ -114,6 +114,9 @@ data class PersonRow(
 
 data class NamedMedia(val mediaId: Long, val name: String)
 
+/** One photo a person is in. */
+data class PersonMedia(val personId: Long, val mediaId: Long)
+
 @Dao
 abstract class FaceDao {
     @Query(
@@ -129,6 +132,9 @@ abstract class FaceDao {
 
     @Query("SELECT DISTINCT mediaId FROM faces WHERE personId = :personId AND excluded = 0")
     abstract fun observePersonMedia(personId: Long): Flow<List<Long>>
+
+    @Query("SELECT DISTINCT personId, mediaId FROM faces WHERE personId IS NOT NULL AND excluded = 0")
+    abstract suspend fun personMedia(): List<PersonMedia>
 
     @Query(
         """

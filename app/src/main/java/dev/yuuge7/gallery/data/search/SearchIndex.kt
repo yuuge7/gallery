@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.withLock
 
 /** A label with how many images carry it and one to show for it. */
 data class Thing(val label: String, val count: Int, val cover: MediaItem)
@@ -50,5 +51,6 @@ class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, enable
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** Removes every stored label (the setting was turned off and the user chose to delete them). */
-    suspend fun deleteAll() = dao.deleteAll()
+    /** Call after the setting is saved as off: a worker still running then writes nothing more. */
+    suspend fun deleteAll() = LabelIndexWorker.writeLock.withLock { dao.deleteAll() }
 }

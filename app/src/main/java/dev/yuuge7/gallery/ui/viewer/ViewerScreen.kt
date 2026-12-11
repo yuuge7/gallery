@@ -530,7 +530,15 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                             position = position,
                             duration = duration,
                             muted = muted,
-                            onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
+                            onPlayPause = {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                } else {
+                                    // An ended player ignores play(): start over, like every video player does.
+                                    if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                                    player.play()
+                                }
+                            },
                             onSeek = { player.seekTo(it); position = it },
                             onMute = {
                                 muted = !muted
@@ -597,7 +605,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             initial = current.baseName,
             confirm = "Rename",
             onDismiss = { renaming = false },
-            error = { if (MediaActions.cleanFileName(it).isEmpty()) "Use letters or numbers" else null },
+            error = { MediaActions.nameError(it) },
             onConfirm = {
                 renaming = false
                 actions.rename(current, it)
@@ -630,6 +638,8 @@ private fun PhotoPage(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // A file that can't be decoded (damaged, unsupported) would otherwise be just a black page.
+    var failed by remember(item.uri, item.dateModified) { mutableStateOf(false) }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -660,6 +670,8 @@ private fun PhotoPage(
                 },
                 contentDescription = item.displayName,
                 contentScale = ContentScale.Fit,
+                onError = { failed = true },
+                onSuccess = { failed = false },
                 modifier = Modifier.fillMaxSize(),
             )
             if (zoom.scale > 1.4f) {
@@ -678,6 +690,22 @@ private fun PhotoPage(
                 )
             }
         }
+        if (failed) ErrorBadge("Can't show this photo", Modifier.align(Alignment.Center))
+    }
+}
+
+/** Centered message over a photo or video that can't be shown. */
+@Composable
+private fun ErrorBadge(text: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(Icons.Outlined.ErrorOutline, null, tint = Color.White, modifier = Modifier.size(32.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(text, color = Color.White, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -720,17 +748,7 @@ private fun VideoPage(
             )
         }
         if (error) {
-            Column(
-                Modifier
-                    .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Outlined.ErrorOutline, null, tint = Color.White, modifier = Modifier.size(32.dp))
-                Spacer(Modifier.height(8.dp))
-                Text("Can't play this video", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-            }
+            ErrorBadge("Can't play this video", Modifier.align(Alignment.Center))
         } else if (!isCurrent) {
             Box(
                 Modifier

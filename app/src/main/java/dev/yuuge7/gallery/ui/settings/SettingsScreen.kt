@@ -47,8 +47,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
 import dev.yuuge7.gallery.AppContainer
 import dev.yuuge7.gallery.BuildConfig
 import dev.yuuge7.gallery.data.ThemeMode
@@ -61,7 +59,6 @@ import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun SettingsScreen() {
@@ -320,10 +317,9 @@ private enum class Feature { Labels, Faces }
 
 /**
  * Turns an on-device indexing feature off: saves the setting, stops its worker and, when asked,
- * deletes what it stored once the worker has really stopped (so it can't write after the wipe).
+ * deletes what it stored (the workers check the setting before every write, so none lands after it).
  */
 private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean) {
-    val workName = if (feature == Feature.Faces) FaceIndexWorker.WORK_NAME else LabelIndexWorker.WORK_NAME
     if (feature == Feature.Faces) {
         container.settings.setFaceGrouping(false)
         FaceIndexWorker.cancel(context)
@@ -332,10 +328,9 @@ private suspend fun turnOff(context: Context, container: AppContainer, feature: 
         LabelIndexWorker.cancel(context)
     }
     if (!delete) return
-    withTimeoutOrNull(10_000) {
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(workName)
-            .first { infos -> infos.none { it.state == WorkInfo.State.RUNNING } }
-    }
+    // The workers check the setting under the same lock the deletion takes, so once the "off" is
+    // visible to them, nothing they are still finishing can be written after the wipe.
+    container.settings.settings.first { if (feature == Feature.Faces) !it.faceGrouping else !it.labelIndexing }
     if (feature == Feature.Faces) container.people.deleteAll() else container.searchIndex.deleteAll()
 }
 

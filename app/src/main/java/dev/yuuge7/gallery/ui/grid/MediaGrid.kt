@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -373,6 +374,8 @@ fun MediaCell(
     }
     val inset by animateDpAsState(if (selected) 12.dp else 0.dp, label = "inset")
     val corner by animateDpAsState(if (selected) 12.dp else 0.dp, label = "corner")
+    // A damaged file has no thumbnail: mark it instead of leaving an empty tile.
+    var broken by remember(item.id, item.dateModified) { mutableStateOf(false) }
     Box(
         modifier
             .aspectRatio(1f)
@@ -388,6 +391,8 @@ fun MediaCell(
             model = item.thumb(thumbPx),
             contentDescription = item.displayName,
             contentScale = ContentScale.Crop,
+            onError = { broken = true },
+            onSuccess = { broken = false },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inset)
@@ -396,6 +401,16 @@ fun MediaCell(
                 .graphicsLayer { alpha = if (hidden) 0f else 1f },
         )
         if (!hidden) {
+            if (broken) {
+                Icon(
+                    Icons.Outlined.BrokenImage,
+                    contentDescription = "Can't show this file",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(32.dp),
+                )
+            }
             if (item.isVideo) {
                 Row(
                     Modifier
