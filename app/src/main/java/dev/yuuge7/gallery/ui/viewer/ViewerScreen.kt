@@ -102,6 +102,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -196,8 +198,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             }
         }
     }
-    // Follow list changes: deletions, favorites, a freshly saved edit.
-    LaunchedEffect(items) {
+    // Follow list changes: deletions, favorites, a freshly saved edit. Also a jump target set after
+    // the list already changed (a move into Download/ reports its new item once the worker is done).
+    LaunchedEffect(items, appState.viewerJumpTo) {
         if (items.isEmpty()) {
             if (loaded != null) close()
             return@LaunchedEffect
@@ -233,7 +236,16 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     }
 
     // ---- Video ----
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val player = remember {
+        ExoPlayer.Builder(context)
+            // Takes audio focus (music pauses, calls interrupt) and pauses when headphones come out.
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
     var playing by remember { mutableStateOf(false) }
     var firstFrame by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }

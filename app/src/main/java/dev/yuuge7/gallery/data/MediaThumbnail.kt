@@ -83,6 +83,8 @@ class FaceThumbFetcher(
         val y = (cy - side / 2).coerceIn(0f, h - side).toInt()
         val s = side.toInt().coerceAtMost(minOf(src.width - x, src.height - y)).coerceAtLeast(1)
         val crop = Bitmap.createBitmap(src, x, y, s, s)
+        // createBitmap returns the source itself when the crop covers all of it.
+        if (crop !== src) src.recycle()
         return ImageFetchResult(image = crop.asImage(), isSampled = true, dataSource = DataSource.DISK)
     }
 

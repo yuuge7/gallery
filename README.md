@@ -177,7 +177,8 @@ LiteRT.
 
 Releases are fully automated by [`.github/workflows/release.yml`](.github/workflows/release.yml).
 Each release has its own tag, a signed APK and a changelog built from the commit messages since the
-previous release.
+previous release. Nothing is published unless the unit tests, lint and the instrumented tests
+(including the database migration tests, on an emulator) pass first.
 
 | Trigger | Version | Release type |
 | --- | --- | --- |

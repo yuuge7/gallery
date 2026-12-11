@@ -100,8 +100,11 @@ fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
     )
     if (picker) {
         val albums by container.media.albums.collectAsState()
+        // The folder everything selected is already in: copying there only makes duplicates, and
+        // moving there does nothing.
+        val sharedBucket = selected.map { it.bucketId }.distinct().singleOrNull()
         FolderPickerSheet(
-            albums = albums,
+            albums = albums.filter { it.bucketId != sharedBucket },
             items = selected,
             onDismiss = { picker = false },
             onPick = { path, move ->

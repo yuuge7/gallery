@@ -234,15 +234,13 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * counts only while storage is mounted and access is full: then everything really was deleted and
      * its labels and faces must go too. Otherwise (storage not ready, access lost) the index is kept.
      */
-    suspend fun goneIds(known: Collection<Long>, live: Collection<MediaItem>): List<Long> {
-        val liveIds = live.mapTo(HashSet()) { it.id }
-        val missing = known.filter { it !in liveIds }
-        if (missing.isEmpty()) return emptyList()
-        val trashed = withContext(Dispatchers.IO) { load(trashed = true) } ?: return emptyList()
-        if (live.isEmpty() && trashed.isEmpty() && !libraryFullyReadable()) return emptyList()
-        val trashedIds = trashed.mapTo(HashSet()) { it.id }
-        return missing.filter { it !in trashedIds }
-    }
+    suspend fun goneIds(known: Collection<Long>, live: Collection<MediaItem>): List<Long> =
+        GoneIds.find(
+            known = known,
+            live = live.mapTo(HashSet()) { it.id },
+            trashed = { withContext(Dispatchers.IO) { load(trashed = true) }?.mapTo(HashSet()) { it.id } },
+            fullyReadable = ::libraryFullyReadable,
+        )
 
     private fun libraryFullyReadable(): Boolean =
         Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED && mediaAccess(context) == MediaAccess.Full
@@ -266,12 +264,25 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     /** How many items a move placed, and the new id of each one that was moved as a copy. */
     data class MoveResult(val count: Int, val newIds: Map<Long, Long>)
 
-    suspend fun moveTo(items: List<MediaItem>, relativePath: String): MoveResult = withContext(Dispatchers.IO) {
+    /**
+     * Moves [items] into [relativePath]. Items already in that folder count as moved and are left
+     * alone: a "move" into Download/ would otherwise copy and delete them, renaming each one.
+     * [onItem] is called after each item, moved or not; cancelling stops before the next one.
+     */
+    suspend fun moveTo(
+        items: List<MediaItem>,
+        relativePath: String,
+        onItem: suspend (item: MediaItem, moved: Boolean, newId: Long?) -> Unit = { _, _, _ -> },
+    ): MoveResult = withContext(Dispatchers.IO) {
         var moved = 0
         val newIds = LinkedHashMap<Long, Long>()
         for (item in items) {
-            if (!MediaFolders.accepts(relativePath, item.isVideo)) continue
-            val ok = if (MediaFolders.needsCopyToMove(relativePath)) {
+            currentCoroutineContext().ensureActive()
+            val ok = if (!MediaFolders.accepts(relativePath, item.isVideo)) {
+                false
+            } else if (MediaFolders.sameFolder(item.relativePath, relativePath)) {
+                true
+            } else if (MediaFolders.needsCopyToMove(relativePath)) {
                 moveByCopy(item, relativePath)?.let { newIds[item.id] = ContentUris.parseId(it) } != null
             } else {
                 val values = ContentValues().apply { put(MediaColumns.RELATIVE_PATH, relativePath) }
@@ -280,6 +291,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                     .getOrDefault(false)
             }
             if (ok) moved++
+            onItem(item, ok, newIds[item.id])
         }
         MoveResult(moved, newIds)
     }
@@ -315,9 +327,23 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         }.getOrNull() ?: name
     }
 
-    /** Copies need no grant: the app owns the new rows. */
-    suspend fun copyTo(items: List<MediaItem>, relativePath: String): Int = withContext(Dispatchers.IO) {
-        items.count { MediaFolders.accepts(relativePath, it.isVideo) && copyOne(it, relativePath) != null }
+    /**
+     * Copies need no grant: the app owns the new rows. [onItem] is called after each item, copied or
+     * not; cancelling stops before the next one.
+     */
+    suspend fun copyTo(
+        items: List<MediaItem>,
+        relativePath: String,
+        onItem: suspend (item: MediaItem, copied: Boolean) -> Unit = { _, _ -> },
+    ): Int = withContext(Dispatchers.IO) {
+        var copied = 0
+        for (item in items) {
+            currentCoroutineContext().ensureActive()
+            val ok = MediaFolders.accepts(relativePath, item.isVideo) && copyOne(item, relativePath) != null
+            if (ok) copied++
+            onItem(item, ok)
+        }
+        copied
     }
 
     private fun copyOne(item: MediaItem, relativePath: String, keepFavorite: Boolean = false): Uri? {
@@ -352,7 +378,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         val png = original.mimeType == "image/png"
         val mime = if (png) "image/png" else "image/jpeg"
         val values = ContentValues().apply {
-            put(MediaColumns.DISPLAY_NAME, "${original.baseName}_edited.${if (png) "png" else "jpg"}")
+            put(MediaColumns.DISPLAY_NAME, "${FileNames.editedBaseName(original.baseName)}.${if (png) "png" else "jpg"}")
             put(MediaColumns.MIME_TYPE, mime)
             put(MediaColumns.RELATIVE_PATH, folder)
             put(MediaColumns.DATE_TAKEN, original.dateTaken)

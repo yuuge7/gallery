@@ -3,6 +3,7 @@ package dev.yuuge7.gallery
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -15,12 +16,14 @@ import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import dev.yuuge7.gallery.data.ArchiveWorker
+import dev.yuuge7.gallery.data.FileOpWorker
 import dev.yuuge7.gallery.data.MediaItem
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -151,6 +154,9 @@ class MediaRepositoryTest {
         assertEquals("$tag" + "_edited.jpg", copy.displayName)
         assertEquals(source.relativePath, copy.relativePath)
         assertEquals(taken, copy.dateTaken)
+        // Editing the copy again: same base name (MediaStore numbers it), no "_edited_edited".
+        val again = read(ContentUris.parseId(repo.saveEdited(copy, edited)!!))!!
+        assertEquals("$tag" + "_edited (1).jpg", again.displayName)
     }
 
     @Test
@@ -182,6 +188,74 @@ class MediaRepositoryTest {
         } finally {
             zip.delete()
             ids.delete()
+        }
+    }
+
+    @Test
+    fun moveIntoTheFolderItIsInLeavesItAlone() = runBlocking {
+        val source = photo()
+        // Into Download/ a move is a copy plus a delete: once there, moving it there again must not
+        // copy it once more (that renamed it "name (1)" and gave it a new id).
+        val inDownload = read(repo.moveTo(listOf(source), "Download/").newIds[source.id]!!)!!
+        val again = repo.moveTo(listOf(inDownload), "Download/")
+        assertEquals(1, again.count)
+        assertTrue("left in place", again.newIds.isEmpty())
+        assertEquals(inDownload.displayName, read(inDownload.id)!!.displayName)
+    }
+
+    @Test
+    fun fileOpWorkerCopiesWhatIsLeftAndCountsWhatWasDone() = runBlocking {
+        val a = photo(name = "$tag-a.jpg")
+        val b = photo(name = "$tag-b.jpg")
+        repo.refresh()
+        withTimeout(20_000) { repo.media.first { list -> list != null && list.any { it.id == a.id } && list.any { it.id == b.id } } }
+
+        // A run the system stopped after copying a: started again, it copies only b.
+        val ids = File(context.cacheDir, "$tag-ids.txt").apply { writeText("${a.id}\n${b.id}") }
+        val done = FileOpWorker.doneFile(ids).apply { writeText(FileOpWorker.DoneLog.line(a.id, true, null)) }
+        val worker = TestListenableWorkerBuilder<FileOpWorker>(context.applicationContext)
+            .setInputData(
+                workDataOf(
+                    FileOpWorker.KEY_TARGET to "Pictures/$tag-copy/",
+                    FileOpWorker.KEY_MOVE to false,
+                    FileOpWorker.KEY_IDS to ids.path,
+                )
+            )
+            .build()
+        val result = worker.doWork()
+        try {
+            assertTrue("$result ${result.outputData}", result is ListenableWorker.Result.Success)
+            assertEquals(2, result.outputData.getInt(FileOpWorker.KEY_OK, -1))
+            assertEquals(2, result.outputData.getInt(FileOpWorker.KEY_COUNT, -1))
+            val copies = query("${MediaColumns.RELATIVE_PATH} = ?", arrayOf("Pictures/$tag-copy/"))
+            assertEquals(listOf("$tag-b.jpg"), copies.map { it.displayName })
+            assertFalse("the list of ids is removed", ids.exists())
+            assertFalse("the done list is removed", done.exists())
+        } finally {
+            ids.delete()
+            done.delete()
+        }
+    }
+
+    @Test
+    fun otherAppsMayOpenContentLinksButNotFilePaths() {
+        val source = photo()
+        val viewed = externalItem(context, Intent(Intent.ACTION_VIEW, source.uri))
+        assertNotNull(viewed)
+        assertEquals(source.displayName, viewed!!.displayName)
+
+        // A file Gallery can read but the sender maybe can't: its own database, or any photo.
+        val database = context.getDatabasePath("search.db")
+        assertNull(externalItem(context, Intent(Intent.ACTION_VIEW, Uri.fromFile(database))))
+        val image = File(context.cacheDir, "$tag.jpg").apply {
+            outputStream().use {
+                Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, it)
+            }
+        }
+        try {
+            assertNull(externalItem(context, Intent(Intent.ACTION_VIEW, Uri.fromFile(image))))
+        } finally {
+            image.delete()
         }
     }
 }

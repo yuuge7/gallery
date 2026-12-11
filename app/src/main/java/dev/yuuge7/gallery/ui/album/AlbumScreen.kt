@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +51,6 @@ import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.SelectionBottomBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
-import dev.yuuge7.gallery.ui.grid.GridLevel
 import dev.yuuge7.gallery.ui.grid.Grouping
 import dev.yuuge7.gallery.ui.grid.MediaGrid
 import kotlinx.coroutines.launch
@@ -66,8 +64,9 @@ fun AlbumScreen(source: MediaSource) {
     val flow = remember(source) { container.media.observe(source) }
     val items by flow.collectAsStateWithLifecycle(initialValue = null)
     val settings by container.settings.settings.collectAsStateWithLifecycle()
+    // The same zoom level as Photos: pinching here changes it there too, and it is kept.
+    val level = settings.gridLevel
     var selection by remember(source) { mutableStateOf(emptySet<Long>()) }
-    var level by rememberSaveable { mutableStateOf(GridLevel.Comfortable) }
     var menu by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val list = items
@@ -139,7 +138,10 @@ fun AlbumScreen(source: MediaSource) {
                 selection = selection,
                 onSelectionChange = { selection = it },
                 onOpen = { appState.openViewer(flow, list, it) },
-                onZoom = { zoomIn -> level = if (zoomIn) level.zoomIn() else level.zoomOut() },
+                onZoom = { zoomIn ->
+                    val next = if (zoomIn) level.zoomIn() else level.zoomOut()
+                    if (next != level) scope.launch { container.settings.setGridLevel(next) }
+                },
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
             )
         }

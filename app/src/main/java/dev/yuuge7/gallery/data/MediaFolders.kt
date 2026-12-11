@@ -33,4 +33,22 @@ object MediaFolders {
      * the generic files row), so moving there is done as copy + delete.
      */
     fun needsCopyToMove(relativePath: String): Boolean = topDir(relativePath) == DOWNLOAD
+
+    /**
+     * Whether two relative paths name the same folder. Shared storage ignores case, and MediaStore
+     * may store a path with or without its trailing slash.
+     */
+    fun sameFolder(a: String, b: String): Boolean = a.trim('/').equals(b.trim('/'), ignoreCase = true)
+}
+
+/** Names for files Gallery creates. */
+object FileNames {
+    /** "_edited", "_edited (1)": what a saved edit or MediaStore's de-duplication added before. */
+    private val EDITED_SUFFIX = Regex("""_edited(?: \(\d+\))?$""")
+
+    /**
+     * Base name of an edited copy of [baseName]. Editing a copy again gives "IMG_1_edited", not
+     * "IMG_1_edited_edited"; MediaStore adds " (1)" when that name is taken.
+     */
+    fun editedBaseName(baseName: String): String = "${baseName.replace(EDITED_SUFFIX, "").ifEmpty { baseName }}_edited"
 }

@@ -56,9 +56,60 @@ jobs:
           TITLE_CHANGED: ${{ github.event.changes.title != null }}
         run: bash .github/scripts/next-version.sh
 
+  # The Room migration tests (MigrationTest) need an emulator. They must pass before anything is
+  # released: a broken migration would crash at open or lose people's names on every update.
+  instrumented:
+    name: Instrumented tests (emulator)
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # Hardware acceleration for the x86_64 emulator.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build the app and test APKs
+        run: bash ./gradlew assembleDebug assembleDebugAndroidTest
+
+      - name: Run instrumented tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          # The debug APK carries both ABIs (~165 MB); the default data partition can be too small.
+          disk-size: 6G
+          script: bash ./gradlew connectedDebugAndroidTest --stacktrace
+
+      - name: Keep reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-test-reports-${{ needs.version.outputs.tag }}
+          path: app/build/reports/androidTests/
+          if-no-files-found: ignore
+
   release:
     name: Build and release ${{ needs.version.outputs.tag }}
-    needs: version
+    needs: [version, instrumented]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     env:

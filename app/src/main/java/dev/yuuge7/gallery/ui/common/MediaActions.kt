@@ -34,6 +34,7 @@ import androidx.core.net.toUri
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.yuuge7.gallery.data.ArchiveWorker
+import dev.yuuge7.gallery.data.FileOpWorker
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaRepository
 import kotlinx.coroutines.CoroutineScope
@@ -314,11 +315,9 @@ class MediaActions internal constructor(
                 }
             }
             is RequestKind.Move -> {
-                val moved = repo.moveTo(applied, kind.relativePath)
                 onDone()
-                // A move into Download/ makes a new item: let an open viewer follow it.
-                moved.newIds.values.firstOrNull()?.let(focus)
-                snackbar.showSnackbar(result(moved.count, total, "moved", "move", kind.relativePath))
+                // Items Android didn't approve (the user stopped part way) count as not moved.
+                runFileOp(applied, kind.relativePath, move = true, total = total)
             }
             is RequestKind.Rename -> {
                 renameOutcome(kind.name, repo.rename(applied.first(), kind.name))?.let { snackbar.showSnackbar(it) }
@@ -388,9 +387,34 @@ class MediaActions internal constructor(
 
     fun copyTo(items: List<MediaItem>, relativePath: String) {
         if (items.isEmpty()) return
-        scope.launch {
-            val n = repo.copyTo(items, relativePath)
-            snackbar.showSnackbar(result(n, items.size, "copied", "copy", relativePath))
+        scope.launch { runFileOp(items, relativePath, move = false, total = items.size) }
+    }
+
+    /**
+     * Copies or moves in a foreground worker, so a big selection carries on when the app is left.
+     * Reports the outcome here while the app is open; the worker posts a notification otherwise.
+     */
+    private suspend fun runFileOp(items: List<MediaItem>, relativePath: String, move: Boolean, total: Int) {
+        val id = runCatching { FileOpWorker.enqueue(context, items, relativePath, move) }.getOrElse {
+            Log.w(TAG, "Couldn't start the file operation", it)
+            snackbar.showSnackbar(if (move) "Couldn't move" else "Couldn't copy")
+            return
+        }
+        val info = WorkManager.getInstance(context).getWorkInfoByIdFlow(id)
+            .filterNotNull()
+            .first { it.state.isFinished }
+        val verb = if (move) "move" else "copy"
+        when (info.state) {
+            WorkInfo.State.SUCCEEDED -> {
+                // A move into Download/ makes a new item: let an open viewer follow it.
+                info.outputData.getLong(FileOpWorker.KEY_NEW_ID, -1).takeIf { it > 0 }?.let(focus)
+                val ok = info.outputData.getInt(FileOpWorker.KEY_OK, 0)
+                snackbar.showSnackbar(result(ok, total, if (move) "moved" else "copied", verb, relativePath))
+            }
+            WorkInfo.State.FAILED -> snackbar.showSnackbar(
+                info.outputData.getString(FileOpWorker.KEY_ERROR) ?: "Couldn't $verb to ${folderName(relativePath)}"
+            )
+            else -> snackbar.showSnackbar(if (move) "Move stopped" else "Copy stopped")
         }
     }
 
@@ -552,8 +576,9 @@ class MediaActions internal constructor(
         }
 
         /**
-         * Only content:// links can be passed to other apps; a file:// one (a file another app opened
-         * with Gallery) makes Android throw FileUriExposedException.
+         * Only content:// links can be passed to other apps; a file:// one makes Android throw
+         * FileUriExposedException. Gallery opens no file:// links itself (see acceptsUri), so this
+         * only guards against one turning up some other way.
          */
         fun canShare(item: MediaItem): Boolean = item.uri.scheme == ContentResolver.SCHEME_CONTENT
 
