@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
@@ -41,10 +42,16 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     private val resolver: ContentResolver = context.contentResolver
     private val refreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
+    /**
+     * Library changes. A quiet change is answered after [DEBOUNCE_MS]; during a burst (an import,
+     * a copy of thousands of files) the library is re-read at most once per [BURST_MS], not after
+     * every file: each re-read walks the whole library.
+     */
     private fun changes(): Flow<Unit> =
         merge(observe(MediaStore.AUTHORITY_URI), refreshSignal)
             .onStart { emit(Unit) }
-            .debounce(200)
+            .debounce(DEBOUNCE_MS)
+            .throttleLatest(BURST_MS)
 
     /** Every non-trashed photo and video, newest first. Null until the first load finishes. */
     val media: StateFlow<List<MediaItem>?> = changes()
@@ -188,12 +195,16 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     // ---- Operations that need write access already granted (see writeRequest). ----
 
-    suspend fun moveTo(items: List<MediaItem>, relativePath: String): Int = withContext(Dispatchers.IO) {
+    /** How many items a move placed, and the new id of each one that was moved as a copy. */
+    data class MoveResult(val count: Int, val newIds: Map<Long, Long>)
+
+    suspend fun moveTo(items: List<MediaItem>, relativePath: String): MoveResult = withContext(Dispatchers.IO) {
         var moved = 0
+        val newIds = LinkedHashMap<Long, Long>()
         for (item in items) {
             if (!MediaFolders.accepts(relativePath, item.isVideo)) continue
             val ok = if (MediaFolders.needsCopyToMove(relativePath)) {
-                moveByCopy(item, relativePath)
+                moveByCopy(item, relativePath)?.let { newIds[item.id] = ContentUris.parseId(it) } != null
             } else {
                 val values = ContentValues().apply { put(MediaColumns.RELATIVE_PATH, relativePath) }
                 runCatching { resolver.update(item.uri, values, null, null) > 0 }
@@ -202,23 +213,38 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             }
             if (ok) moved++
         }
-        moved
+        MoveResult(moved, newIds)
     }
 
-    /** Download/ rows belong to the Downloads table, so a photo gets there as a new row plus a delete. */
-    private fun moveByCopy(item: MediaItem, relativePath: String): Boolean {
-        val copy = copyOne(item, relativePath, keepFavorite = true) ?: return false
+    /**
+     * Download/ rows belong to the Downloads table, so a photo gets there as a new row plus a delete.
+     * Returns the new row, or null when the move didn't happen.
+     */
+    private fun moveByCopy(item: MediaItem, relativePath: String): Uri? {
+        val copy = copyOne(item, relativePath, keepFavorite = true) ?: return null
         val deleted = runCatching { resolver.delete(item.uri, null, null) > 0 }
             .onFailure { Log.w(TAG, "Removing original after move failed for ${item.id}", it) }
             .getOrDefault(false)
         if (!deleted) runCatching { resolver.delete(copy, null, null) }
-        return deleted
+        return copy.takeIf { deleted }
     }
 
-    suspend fun rename(item: MediaItem, newBaseName: String): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Renames [item], keeping its extension. Returns the name it got, which MediaStore makes
+     * "name (1).jpg" when the folder already has that name; null when the rename failed.
+     */
+    suspend fun rename(item: MediaItem, newBaseName: String): String? = withContext(Dispatchers.IO) {
         val name = if (item.extension.isEmpty()) newBaseName else "$newBaseName.${item.extension}"
         val values = ContentValues().apply { put(MediaColumns.DISPLAY_NAME, name) }
-        runCatching { resolver.update(item.uri, values, null, null) > 0 }.getOrDefault(false)
+        val ok = runCatching { resolver.update(item.uri, values, null, null) > 0 }
+            .onFailure { Log.w(TAG, "Rename failed for ${item.id}", it) }
+            .getOrDefault(false)
+        if (!ok) return@withContext null
+        runCatching {
+            resolver.query(item.uri, arrayOf(MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: name
     }
 
     /** Copies need no grant: the app owns the new rows. */
@@ -248,13 +274,18 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         return target.takeIf { ok }
     }
 
-    /** Saves an edited bitmap next to the original, keeping its capture time and camera EXIF. */
+    /**
+     * Saves an edited bitmap next to the original, keeping its capture time and camera EXIF.
+     * A PNG stays a PNG (its transparency would turn black in a JPEG); everything else becomes JPEG.
+     */
     suspend fun saveEdited(original: MediaItem, bitmap: Bitmap): Uri? = withContext(Dispatchers.IO) {
         // Next to the original when MediaStore allows a photo there (not e.g. the storage root or Music/).
         val folder = original.relativePath.takeIf { MediaFolders.accepts(it, isVideo = false) } ?: "Pictures/"
+        val png = original.mimeType == "image/png"
+        val mime = if (png) "image/png" else "image/jpeg"
         val values = ContentValues().apply {
-            put(MediaColumns.DISPLAY_NAME, "${original.baseName}_edited.jpg")
-            put(MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaColumns.DISPLAY_NAME, "${original.baseName}_edited.${if (png) "png" else "jpg"}")
+            put(MediaColumns.MIME_TYPE, mime)
             put(MediaColumns.RELATIVE_PATH, folder)
             put(MediaColumns.DATE_TAKEN, original.dateTaken)
             put(MediaColumns.IS_PENDING, 1)
@@ -262,9 +293,12 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         val target = resolver.insert(MediaFolders.collection(folder, isVideo = false), values)
             ?: return@withContext null
         try {
-            resolver.openOutputStream(target)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            resolver.openOutputStream(target)!!.use {
+                if (png) bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                else bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)
+            }
             copyExif(original.uri, target)
-            publish(target, "image/jpeg", original.dateTaken)
+            publish(target, mime, original.dateTaken)
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited copy failed", e)
@@ -315,6 +349,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     companion object {
         private const val TAG = "MediaRepository"
+        private const val DEBOUNCE_MS = 200L
+        private const val BURST_MS = 1_500L
         private val FILES_URI: Uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
 
         private val PROJECTION = arrayOf(

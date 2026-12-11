@@ -16,6 +16,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 
@@ -34,8 +36,8 @@ class AppContainer(context: Context) {
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 
-    val searchIndex = SearchIndex(searchDb, media.media, appScope)
-    val people = People(searchDb, media.media, appScope)
+    val searchIndex = SearchIndex(searchDb, media.media, settings.loaded.map { it.labelIndexing }.distinctUntilChanged(), appScope)
+    val people = People(searchDb, media.media, settings.loaded.map { it.faceGrouping }.distinctUntilChanged(), appScope)
 
     /** The Photos tab: everything except folders the user chose to keep out of it. */
     val timeline: StateFlow<List<MediaItem>?> = combine(media.media, settings.loaded) { items, s ->

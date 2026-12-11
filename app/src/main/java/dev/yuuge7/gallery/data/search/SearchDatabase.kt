@@ -62,6 +62,19 @@ abstract class LabelDao {
         insertIndexed(IndexedEntity(mediaId, dateModified))
     }
 
+    @Query("DELETE FROM labels")
+    protected abstract suspend fun deleteAllLabels()
+
+    @Query("DELETE FROM indexed")
+    protected abstract suspend fun deleteAllIndexed()
+
+    /** Every label and the record of which photos were looked at. */
+    @Transaction
+    open suspend fun deleteAll() {
+        deleteAllLabels()
+        deleteAllIndexed()
+    }
+
     @Transaction
     open suspend fun forget(ids: List<Long>) {
         ids.chunked(500).forEach {

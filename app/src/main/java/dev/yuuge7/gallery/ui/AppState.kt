@@ -6,6 +6,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -94,6 +96,71 @@ class AppState {
     fun closeViewer() {
         viewer = null
         viewerCurrentId = null
+        viewerJumpTo = null
+    }
+
+    companion object {
+        /**
+         * Keeps the tab, the screens opened on top of it and the search text when Android ends the
+         * process in the background, so coming back doesn't start over on Photos. The viewer, editor
+         * and memory reel are not kept: they hold live lists and unsaved edits.
+         */
+        val Saver: Saver<AppState, Any> = listSaver(
+            save = { state -> listOf(state.tab.name, state.searchQuery) + state.stack.map(RouteCodec::encode) },
+            restore = { saved ->
+                AppState().apply {
+                    tab = runCatching { Tab.valueOf(saved[0] as String) }.getOrDefault(Tab.Photos)
+                    searchQuery = saved[1] as String
+                    saved.drop(2).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
+                }
+            },
+        )
+    }
+}
+
+/** Routes as plain strings, for saved instance state. Unknown or broken entries decode to null. */
+object RouteCodec {
+    fun encode(route: Route): String = when (route) {
+        Route.Trash -> "trash"
+        Route.Settings -> "settings"
+        is Route.Person -> "person:${route.personId}"
+        is Route.Album -> "album:" + when (val s = route.source) {
+            MediaSource.Timeline -> "timeline"
+            MediaSource.Favorites -> "favorites"
+            MediaSource.Videos -> "videos"
+            MediaSource.Screenshots -> "screenshots"
+            MediaSource.RecentlyAdded -> "recent"
+            MediaSource.Trash -> "trash"
+            // The title goes last: it may contain anything, including ':'.
+            is MediaSource.Folder -> "folder:${s.bucketId}:${s.relativePath.length}:${s.relativePath}${s.title}"
+        }
+    }
+
+    fun decode(value: String): Route? = runCatching {
+        when {
+            value == "trash" -> Route.Trash
+            value == "settings" -> Route.Settings
+            value.startsWith("person:") -> Route.Person(value.removePrefix("person:").toLong())
+            value.startsWith("album:") -> Route.Album(decodeSource(value.removePrefix("album:")) ?: return null)
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun decodeSource(v: String): MediaSource? = when (v) {
+        "timeline" -> MediaSource.Timeline
+        "favorites" -> MediaSource.Favorites
+        "videos" -> MediaSource.Videos
+        "screenshots" -> MediaSource.Screenshots
+        "recent" -> MediaSource.RecentlyAdded
+        "trash" -> MediaSource.Trash
+        else -> if (v.startsWith("folder:")) {
+            val rest = v.removePrefix("folder:")
+            val bucket = rest.substringBefore(':').toLong()
+            val afterBucket = rest.substringAfter(':')
+            val len = afterBucket.substringBefore(':').toInt()
+            val pathAndTitle = afterBucket.substringAfter(':')
+            MediaSource.Folder(bucket, pathAndTitle.substring(len), pathAndTitle.substring(0, len))
+        } else null
     }
 }
 

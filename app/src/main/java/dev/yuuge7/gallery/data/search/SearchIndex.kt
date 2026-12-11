@@ -4,6 +4,7 @@ import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.throttledQuery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -14,11 +15,16 @@ import kotlinx.coroutines.flow.stateIn
 /** A label with how many images carry it and one to show for it. */
 data class Thing(val label: String, val count: Int, val cover: MediaItem)
 
-class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+/**
+ * On-device labels for search. While [enabled] (the "Search by what's in photos" setting) is off,
+ * labels already found are neither shown nor searched, even if they are still stored.
+ */
+class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, enabled: Flow<Boolean>, scope: CoroutineScope) {
     private val dao = db.labelDao()
 
     // Re-read at most every few seconds while indexing writes a row per photo.
     val labelsById: StateFlow<Map<Long, List<String>>> = db.throttledQuery("labels", periodMs = 3_000) { dao.allLabels() }
+        .combine(enabled) { rows, on -> if (on) rows else emptyList() }
         .map { rows -> rows.groupBy({ it.mediaId }, { it.label }) }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
@@ -42,4 +48,7 @@ class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, scope:
     }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** Removes every stored label (the setting was turned off and the user chose to delete them). */
+    suspend fun deleteAll() = dao.deleteAll()
 }

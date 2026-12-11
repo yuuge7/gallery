@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class MediaDetails(
@@ -83,6 +84,8 @@ object MediaDetailsReader {
         return lat to lon
     }
 
-    private fun trim(v: Double): String =
-        if (v == v.roundToInt().toDouble()) v.roundToInt().toString() else "%.2f".format(v).trimEnd('0').trimEnd('.')
+    internal fun trim(v: Double): String =
+        // Root locale: a comma decimal separator would survive trimEnd('.') ("5,").
+        if (v == v.roundToInt().toDouble()) v.roundToInt().toString()
+        else "%.2f".format(Locale.ROOT, v).trimEnd('0').trimEnd('.')
 }

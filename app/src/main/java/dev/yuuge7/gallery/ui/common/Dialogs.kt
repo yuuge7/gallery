@@ -137,10 +137,11 @@ fun FolderPickerSheet(
             initial = "",
             confirm = "Create",
             onDismiss = { creating = false },
+            // The sheet's window covers the app's snackbar, so say what's wrong in the dialog itself.
+            error = { if (MediaActions.cleanFileName(it).isEmpty()) "Use letters or numbers" else null },
             onConfirm = { name ->
                 creating = false
-                val clean = MediaActions.cleanFileName(name)
-                if (clean.isNotEmpty()) onPick("Pictures/$clean/", move)
+                onPick("Pictures/${MediaActions.cleanFileName(name)}/", move)
             },
         )
     }
@@ -152,16 +153,28 @@ fun TextInputDialog(
     initial: String,
     confirm: String,
     onDismiss: () -> Unit,
+    /** Why [onConfirm] can't take this text, shown under the field; null when it can. */
+    error: (String) -> String? = { null },
     onConfirm: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf(initial) }
+    val problem = if (text.isBlank()) null else error(text)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                isError = problem != null,
+                supportingText = problem?.let { { Text(it) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
-        confirmButton = { TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank()) { Text(confirm) } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank() && problem == null) { Text(confirm) }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

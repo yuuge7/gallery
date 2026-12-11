@@ -15,12 +15,21 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** People found by face grouping, and the edits the user can make to them. */
-class People(db: SearchDatabase, private val media: StateFlow<List<MediaItem>?>, scope: CoroutineScope) {
+/**
+ * People found by face grouping, and the edits the user can make to them. While [enabled] (the
+ * "Group similar faces" setting) is off, nobody is shown or searchable, even if still stored.
+ */
+class People(
+    db: SearchDatabase,
+    private val media: StateFlow<List<MediaItem>?>,
+    private val enabled: Flow<Boolean>,
+    scope: CoroutineScope,
+) {
     private val dao = db.faceDao()
 
     // Throttled: while faces are indexed, every photo writes to these tables.
     val all: StateFlow<List<PersonRow>> = db.throttledQuery("people", "faces", "face_indexed", periodMs = 1_000) { dao.peopleRows() }
+        .combine(enabled) { rows, on -> if (on) rows else emptyList() }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** What the People rows show: not hidden, seen in at least [MIN_PHOTOS] photos. */
@@ -33,6 +42,7 @@ class People(db: SearchDatabase, private val media: StateFlow<List<MediaItem>?>,
 
     /** Names of people in each photo, so search finds "Anna". */
     val namesByMedia: StateFlow<Map<Long, List<String>>> = db.throttledQuery("people", "faces", periodMs = 2_000) { dao.namedMedia() }
+        .combine(enabled) { rows, on -> if (on) rows else emptyList() }
         .map { rows -> rows.groupBy({ it.mediaId }, { it.name }) }
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
@@ -62,7 +72,8 @@ class People(db: SearchDatabase, private val media: StateFlow<List<MediaItem>?>,
 
     /** People found in one photo, left to right. */
     fun inPhoto(mediaId: Long): Flow<List<PersonRow>> =
-        dao.observePeopleIn(mediaId, MIN_PHOTOS).map { rows -> rows.distinctBy { it.id } }
+        dao.observePeopleIn(mediaId, MIN_PHOTOS)
+            .combine(enabled) { rows, on -> if (on) rows.distinctBy { it.id } else emptyList() }
 
     fun person(personId: Long): Flow<PersonRow?> = all.map { list -> list.firstOrNull { it.id == personId } }
 
@@ -95,6 +106,12 @@ class People(db: SearchDatabase, private val media: StateFlow<List<MediaItem>?>,
         recompute(personId)
         withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
     }
+
+    /**
+     * Deletes everything face grouping stored on the device: faces (their embeddings), people,
+     * names and "not this person" answers. Turning the setting on again starts from scratch.
+     */
+    suspend fun deleteAll() = lock.withLock { dao.deleteAll() }
 
     /** Forgets all groups and names, then regroups the faces already found. */
     suspend fun reset() = lock.withLock {

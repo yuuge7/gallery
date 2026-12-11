@@ -121,6 +121,7 @@ import dev.yuuge7.gallery.ui.ViewerSession
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.FolderPickerSheet
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -224,8 +225,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         chrome = false
         while (slideshow) {
             delay(4000)
+            // The list as it is now: items can be deleted or added while the slideshow runs.
             val next = pager.currentPage + 1
-            if (next >= items.size) slideshow = false else pager.animateScrollToPage(next)
+            if (next >= currentItems.size) slideshow = false else pager.animateScrollToPage(next)
         }
     }
 
@@ -592,6 +594,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             initial = current.baseName,
             confirm = "Rename",
             onDismiss = { renaming = false },
+            error = { if (MediaActions.cleanFileName(it).isEmpty()) "Use letters or numbers" else null },
             onConfirm = {
                 renaming = false
                 actions.rename(current, it)

@@ -31,6 +31,16 @@ import androidx.core.net.toUri
 
 enum class MediaAccess { None, Partial, Full }
 
+/**
+ * This app's page in system settings. With limited access, asking again only opens the photo
+ * picker; switching to "Allow all" is possible only there (Permissions, Photos and videos).
+ */
+fun openAppSettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+    )
+}
+
 private fun Context.granted(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -66,11 +76,7 @@ fun mediaPermissions(): Array<String> = when {
 @Composable
 fun PermissionScreen(askedBefore: Boolean, blocked: Boolean, onRequest: () -> Unit) {
     val context = LocalContext.current
-    val openSettings = {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
-        )
-    }
+    val openSettings = { openAppSettings(context) }
     Column(
         Modifier
             .fillMaxSize()

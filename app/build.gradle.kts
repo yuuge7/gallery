@@ -34,9 +34,6 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
-        // ML Kit and LiteRT ship native code per ABI; 64-bit ARM phones plus the x86_64 emulator
-        // keep the APK about half the size of shipping all four.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     signingConfigs {
@@ -50,8 +47,20 @@ android {
         }
     }
 
+    // ML Kit and LiteRT ship native code per ABI (about 30 MB each). Debug builds carry 64-bit ARM
+    // plus x86_64 for the emulator; release builds only 64-bit ARM, unless built for the emulator:
+    //   ./gradlew assembleRelease -PemulatorAbi
+    val releaseAbis = if (providers.gradleProperty("emulatorAbi").isPresent) listOf("arm64-v8a", "x86_64")
+    else listOf("arm64-v8a")
+
     buildTypes {
+        debug {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         release {
+            // Phones only: no ChromeOS/x86 users, and x86_64 would add ~30 MB.
+            //noinspection ChromeOsAbiSupport
+            ndk { abiFilters += releaseAbis }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -136,7 +145,7 @@ dependencies {
     // Bundled on-device model: no download, no network.
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.face.detection)
-    // Runs the bundled MobileFaceNet face-embedding model (assets/models).
+    // Runs the bundled AdaFace IR-18 face-embedding model (assets/models).
     implementation(libs.litert)
 
     testImplementation(libs.junit)

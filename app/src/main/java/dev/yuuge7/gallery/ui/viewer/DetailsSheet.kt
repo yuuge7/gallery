@@ -1,6 +1,5 @@
 package dev.yuuge7.gallery.ui.viewer
 
-import android.content.Intent
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
@@ -35,13 +34,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.data.MediaDetails
 import dev.yuuge7.gallery.data.MediaDetailsReader
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.data.formatSize
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Route
@@ -63,6 +62,7 @@ private fun takenLabel(context: Context, epochMs: Long): String {
 @Composable
 fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val actions = LocalMediaActions.current
     var details by remember(item.id) { mutableStateOf(MediaDetails()) }
     LaunchedEffect(item.id) { details = MediaDetailsReader.read(context, item) }
 
@@ -104,14 +104,12 @@ fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
             val lat = details.latitude
             val lon = details.longitude
             if (lat != null && lon != null) {
+                var noMapApp by remember { mutableStateOf(false) }
                 DetailRow(
                     Icons.Outlined.LocationOn,
                     "%.5f, %.5f".format(Locale.ROOT, lat, lon),
-                    "Open in maps",
-                    onClick = {
-                        val geo = "geo:$lat,$lon?q=$lat,$lon".toUri()
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, geo)) }
-                    },
+                    if (noMapApp) "No map app on this device" else "Open in maps",
+                    onClick = { if (!actions.openMap(lat, lon)) noMapApp = true },
                 )
             }
         }

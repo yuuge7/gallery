@@ -128,11 +128,21 @@ object EditOps {
 
     fun crop(src: Bitmap, crop: Rect): Bitmap {
         if (crop == Rect(0f, 0f, 1f, 1f)) return src
-        val l = (crop.left * src.width).roundToInt().coerceIn(0, src.width - 1)
-        val t = (crop.top * src.height).roundToInt().coerceIn(0, src.height - 1)
-        val r = (crop.right * src.width).roundToInt().coerceIn(l + 1, src.width)
-        val b = (crop.bottom * src.height).roundToInt().coerceIn(t + 1, src.height)
-        return Bitmap.createBitmap(src, l, t, r - l, b - t)
+        val (l, t, w, h) = cropPixels(src.width, src.height, crop)
+        return Bitmap.createBitmap(src, l, t, w, h)
+    }
+
+    /**
+     * Pixel box (left, top, width, height) of a normalized [crop] on a [width]×[height] image.
+     * Width and height are rounded as sizes, not as two rounded edges, so a square crop comes
+     * out exactly square instead of a pixel off.
+     */
+    fun cropPixels(width: Int, height: Int, crop: Rect): List<Int> {
+        val w = (crop.width * width).roundToInt().coerceIn(1, width)
+        val h = (crop.height * height).roundToInt().coerceIn(1, height)
+        val l = (crop.left * width).roundToInt().coerceIn(0, width - w)
+        val t = (crop.top * height).roundToInt().coerceIn(0, height - h)
+        return listOf(l, t, w, h)
     }
 
     /**

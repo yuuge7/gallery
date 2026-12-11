@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import dev.yuuge7.gallery.data.ArchiveWorker
@@ -36,9 +37,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * A system confirmation request split into chunks (MediaStore takes at most
+ * [MediaActions.MAX_PER_REQUEST] items per request), launched one after another.
+ */
+internal class ChunkedRequest(
+    val chunks: List<List<MediaItem>>,
+    val build: (List<MediaItem>) -> IntentSender,
+    val onApproved: suspend (applied: List<MediaItem>) -> Unit,
+) {
+    var next = 0
+    val applied = ArrayList<MediaItem>()
+}
 
 internal class Pending {
-    var onApproved: (suspend () -> Unit)? = null
+    var request: ChunkedRequest? = null
     var archive: List<MediaItem>? = null
     var archiveDone: (() -> Unit)? = null
 }
@@ -56,18 +71,61 @@ class MediaActions internal constructor(
     private val pending: Pending,
     private val zipLauncher: ManagedActivityResultLauncher<String, Uri?>,
     private val notifyLauncher: ManagedActivityResultLauncher<String, Boolean>,
+    /** Moves an open viewer to this item (a restored photo, a moved copy). */
+    private val focus: (Long) -> Unit,
 ) {
     private fun plural(n: Int, one: String, many: String) = if (n == 1) one else "$n $many"
 
-    private fun request(build: () -> IntentSender, onApproved: suspend () -> Unit) {
-        val sender = try {
-            build()
-        } catch (e: Exception) {
-            scope.launch { snackbar.showSnackbar("Can't change this item") }
+    /**
+     * Asks Android to confirm a change to [items]. Big selections go as several requests of at most
+     * [MAX_PER_REQUEST] items (MediaStore refuses more), each confirmed in turn. [onApproved] gets
+     * the items whose requests were approved, also when the user stops part way.
+     */
+    private fun request(
+        items: List<MediaItem>,
+        build: (List<MediaItem>) -> IntentSender,
+        onApproved: suspend (applied: List<MediaItem>) -> Unit,
+    ) {
+        if (items.isEmpty()) return
+        val req = ChunkedRequest(items.chunked(MAX_PER_REQUEST), build, onApproved)
+        pending.request = req
+        launchNext(req)
+    }
+
+    /** Launches the next chunk of [req], or finishes it when none is left. */
+    internal fun launchNext(req: ChunkedRequest) {
+        if (pending.request !== req) return
+        if (req.next >= req.chunks.size) {
+            finish(req)
             return
         }
-        pending.onApproved = onApproved
+        val sender = try {
+            req.build(req.chunks[req.next])
+        } catch (e: Exception) {
+            Log.w(TAG, "Creating a MediaStore request failed", e)
+            message(if (req.chunks.size == 1 && req.chunks[0].size == 1) "Can't change this item" else "Can't change these items")
+            finish(req)
+            return
+        }
         launcher.launch(IntentSenderRequest.Builder(sender).build())
+    }
+
+    /** Result of the system dialog for the current chunk of the pending request. */
+    internal fun onRequestResult(approved: Boolean) {
+        val req = pending.request ?: return
+        if (approved) {
+            req.applied += req.chunks[req.next]
+            req.next++
+            launchNext(req)
+        } else {
+            finish(req)
+        }
+    }
+
+    private fun finish(req: ChunkedRequest) {
+        if (pending.request === req) pending.request = null
+        val applied = req.applied.toList()
+        if (applied.isNotEmpty()) scope.launch { req.onApproved(applied) }
     }
 
     fun share(items: List<MediaItem>) {
@@ -110,53 +168,56 @@ class MediaActions internal constructor(
         }
     }
 
+    /** "Moved to trash" / "5 items moved to trash" / "3 of 5 items moved to trash" (stopped part way). */
+    private fun count(applied: Int, total: Int, one: String, many: String) =
+        if (applied < total) "$applied of $total $many" else plural(applied, one.replaceFirstChar { it.uppercase() }, many)
+
     fun trash(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        if (items.isEmpty()) return
-        request({ repo.trashRequest(items, true) }) {
+        request(items, { repo.trashRequest(it, true) }) { trashed ->
             onDone()
             val result = snackbar.showSnackbar(
-                plural(items.size, "Moved to trash", "items moved to trash"),
+                count(trashed.size, items.size, "moved to trash", "items moved to trash"),
                 actionLabel = "Undo",
                 duration = SnackbarDuration.Long,
             )
             if (result == SnackbarResult.ActionPerformed) {
-                request({ repo.trashRequest(items, false) }) {}
+                request(trashed, { repo.trashRequest(it, false) }) { restored -> focus(restored.first().id) }
             }
         }
     }
 
     fun restore(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        if (items.isEmpty()) return
-        request({ repo.trashRequest(items, false) }) {
+        request(items, { repo.trashRequest(it, false) }) { restored ->
             onDone()
-            snackbar.showSnackbar(plural(items.size, "Restored", "items restored"))
+            snackbar.showSnackbar(count(restored.size, items.size, "restored", "items restored"))
         }
     }
 
     fun deleteForever(items: List<MediaItem>, onDone: () -> Unit = {}) {
-        if (items.isEmpty()) return
-        request({ repo.deleteRequest(items) }) {
+        request(items, { repo.deleteRequest(it) }) { deleted ->
             onDone()
-            snackbar.showSnackbar(plural(items.size, "Deleted", "items deleted"))
+            snackbar.showSnackbar(count(deleted.size, items.size, "deleted", "items deleted"))
         }
     }
 
     fun setFavorite(items: List<MediaItem>, favorite: Boolean, onDone: () -> Unit = {}) {
-        if (items.isEmpty()) return
-        request({ repo.favoriteRequest(items, favorite) }) {
+        request(items, { repo.favoriteRequest(it, favorite) }) { changed ->
             onDone()
-            if (items.size > 1) {
+            if (changed.size < items.size) {
+                snackbar.showSnackbar("${changed.size} of ${items.size} items ${if (favorite) "added to" else "removed from"} Favorites")
+            } else if (items.size > 1) {
                 snackbar.showSnackbar(if (favorite) "Added to Favorites" else "Removed from Favorites")
             }
         }
     }
 
     fun moveTo(items: List<MediaItem>, relativePath: String, onDone: () -> Unit = {}) {
-        if (items.isEmpty()) return
-        request({ repo.writeRequest(items) }) {
-            val n = repo.moveTo(items, relativePath)
+        request(items, { repo.writeRequest(it) }) { granted ->
+            val moved = repo.moveTo(granted, relativePath)
             onDone()
-            snackbar.showSnackbar(result(n, items.size, "moved", "move", relativePath))
+            // A move into Download/ makes a new item: let an open viewer follow it.
+            moved.newIds.values.firstOrNull()?.let(focus)
+            snackbar.showSnackbar(result(moved.count, items.size, "moved", "move", relativePath))
         }
     }
 
@@ -185,8 +246,28 @@ class MediaActions internal constructor(
             return
         }
         if (name == item.baseName) return
-        request({ repo.writeRequest(listOf(item)) }) {
-            if (!repo.rename(item, name)) snackbar.showSnackbar("Couldn't rename")
+        request(listOf(item), { repo.writeRequest(it) }) {
+            val saved = repo.rename(item, name)
+            when {
+                saved == null -> snackbar.showSnackbar("Couldn't rename")
+                // MediaStore picks "name (1)" when the name is taken in that folder.
+                saved.substringBeforeLast('.') != name -> snackbar.showSnackbar("\"$name\" is taken here. Renamed to $saved")
+            }
+        }
+    }
+
+    /**
+     * Opens a map app at the given place. Returns false when none could open it; the caller says so,
+     * because it is shown in a sheet whose window would cover the snackbar.
+     */
+    fun openMap(latitude: Double, longitude: Double): Boolean {
+        val at = "%.6f,%.6f".format(Locale.ROOT, latitude, longitude)
+        return try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, "geo:$at?q=$at".toUri()))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "No map app for geo:", e)
+            false
         }
     }
 
@@ -270,6 +351,9 @@ class MediaActions internal constructor(
         private const val TAG = "MediaActions"
         const val MAX_SHARE = 500
 
+        /** MediaProvider refuses trash/delete/favorite/write requests for more items than this. */
+        const val MAX_PER_REQUEST = 2000
+
         /**
          * A file or folder name MediaStore accepts and shows: no path or reserved characters, and no
          * leading dot (a hidden file or folder that would vanish from every gallery).
@@ -287,23 +371,21 @@ class MediaActions internal constructor(
 val LocalMediaActions = staticCompositionLocalOf<MediaActions> { error("No MediaActions") }
 
 @Composable
-fun rememberMediaActions(repo: MediaRepository, snackbar: SnackbarHostState): MediaActions {
+fun rememberMediaActions(repo: MediaRepository, snackbar: SnackbarHostState, focus: (Long) -> Unit): MediaActions {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pending = remember { Pending() }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val action = pending.onApproved
-        pending.onApproved = null
-        if (result.resultCode == Activity.RESULT_OK && action != null) scope.launch { action() }
-    }
     val holder = remember { arrayOfNulls<MediaActions>(1) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        holder[0]?.onRequestResult(result.resultCode == Activity.RESULT_OK)
+    }
     val zipLauncher = rememberLauncherForActivityResult(CreateZipDocument()) { holder[0]?.startArchive(it) }
     // Granted or not, go on to the save dialog: the zip works without notifications.
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         holder[0]?.pickArchiveTarget()
     }
     return remember(launcher, zipLauncher, notifyLauncher) {
-        MediaActions(context, repo, scope, snackbar, launcher, pending, zipLauncher, notifyLauncher).also { holder[0] = it }
+        MediaActions(context, repo, scope, snackbar, launcher, pending, zipLauncher, notifyLauncher, focus).also { holder[0] = it }
     }
 }
 

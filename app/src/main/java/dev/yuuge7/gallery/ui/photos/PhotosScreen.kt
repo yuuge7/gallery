@@ -70,12 +70,15 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.material3.Button
 import androidx.compose.ui.text.style.TextAlign
 import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.openAppSettings
+import androidx.compose.ui.platform.LocalContext
 
 @Composable
 fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Composable () -> Unit) {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val items by container.timeline.collectAsStateWithLifecycle()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val selection = appState.photosSelection
@@ -170,7 +173,7 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
                     leading = {
                         if (partialAccess) {
                             item(key = "partial", span = { GridItemSpan(maxLineSpan) }) {
-                                PartialAccessBanner(onManageAccess)
+                                PartialAccessBanner(onSelectMore = onManageAccess, onAllowAll = { openAppSettings(context) })
                             }
                         }
                         if (memories.isNotEmpty()) {
@@ -230,7 +233,7 @@ private fun MemoriesRow(memories: List<Memory>, onOpen: (Memory) -> Unit) {
 }
 
 @Composable
-private fun PartialAccessBanner(onManage: () -> Unit) {
+private fun PartialAccessBanner(onSelectMore: () -> Unit, onAllowAll: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
         shape = RoundedCornerShape(16.dp),
@@ -244,7 +247,9 @@ private fun PartialAccessBanner(onManage: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onManage) { Text("Allow all") }
+            // Asking again only offers the picker; full access is switched on in app settings.
+            TextButton(onClick = onSelectMore) { Text("Select more") }
+            TextButton(onClick = onAllowAll) { Text("Allow all") }
         }
     }
 }
@@ -290,8 +295,10 @@ private fun EmptyState(
                 Button(onClick = onOpenSettings) { Text("Open settings") }
             }
             partialAccess -> {
+                val context = LocalContext.current
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = onManageAccess) { Text("Manage access") }
+                Button(onClick = onManageAccess) { Text("Select photos") }
+                TextButton(onClick = { openAppSettings(context) }) { Text("Allow all in settings") }
             }
         }
     }

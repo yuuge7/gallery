@@ -387,4 +387,23 @@ abstract class FaceDao {
         deleteAllPeople()
         deleteAllRejections()
     }
+
+    @Query("DELETE FROM faces")
+    protected abstract suspend fun deleteAllFaces()
+
+    @Query("DELETE FROM face_indexed")
+    protected abstract suspend fun deleteAllIndexed()
+
+    @Query("DELETE FROM face_meta")
+    protected abstract suspend fun deleteAllMeta()
+
+    /** Everything face grouping stored: faces and their embeddings, people, names, answers. */
+    @Transaction
+    open suspend fun deleteAll() {
+        deleteAllFaces()
+        deleteAllPeople()
+        deleteAllRejections()
+        deleteAllIndexed()
+        deleteAllMeta()
+    }
 }

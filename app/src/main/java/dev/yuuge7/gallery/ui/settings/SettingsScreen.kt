@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -46,6 +47,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import dev.yuuge7.gallery.AppContainer
 import dev.yuuge7.gallery.BuildConfig
 import dev.yuuge7.gallery.data.ThemeMode
 import dev.yuuge7.gallery.data.faces.FaceIndexWorker
@@ -55,7 +59,9 @@ import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.Thumbnail
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun SettingsScreen() {
@@ -68,6 +74,7 @@ fun SettingsScreen() {
     var themeDialog by remember { mutableStateOf(false) }
     var foldersOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    var turningOff by remember { mutableStateOf<Feature?>(null) }
     val hiddenPeople by container.people.hiddenCount.collectAsStateWithLifecycle()
     var canManage by remember { mutableStateOf(MediaActions.canManageMedia(context)) }
     LifecycleResumeEffect(Unit) {
@@ -154,8 +161,12 @@ fun SettingsScreen() {
                     "Recognize things like food, pets and beaches with an on-device model. Nothing leaves your phone.",
                     settings.labelIndexing,
                 ) { on ->
-                    scope.launch { container.settings.setLabelIndexing(on) }
-                    if (on) LabelIndexWorker.enqueue(context) else LabelIndexWorker.cancel(context)
+                    if (on) {
+                        scope.launch { container.settings.setLabelIndexing(true) }
+                        LabelIndexWorker.enqueue(context)
+                    } else {
+                        turningOff = Feature.Labels
+                    }
                 }
             }
 
@@ -166,8 +177,12 @@ fun SettingsScreen() {
                     "Find faces in your photos and group them by person, with on-device models. Nothing leaves your phone.",
                     settings.faceGrouping,
                 ) { on ->
-                    scope.launch { container.settings.setFaceGrouping(on) }
-                    if (on) FaceIndexWorker.enqueue(context) else FaceIndexWorker.cancel(context)
+                    if (on) {
+                        scope.launch { container.settings.setFaceGrouping(true) }
+                        FaceIndexWorker.enqueue(context)
+                    } else {
+                        turningOff = Feature.Faces
+                    }
                 }
             }
             if (hiddenPeople > 0) {
@@ -239,6 +254,39 @@ fun SettingsScreen() {
         )
     }
 
+    turningOff?.let { feature ->
+        val faces = feature == Feature.Faces
+        // Three answers: keep the data (turning it back on is instant), delete it, or cancel.
+        AlertDialog(
+            onDismissRequest = { turningOff = null },
+            title = { Text(if (faces) "Turn off face grouping?" else "Turn off search by what's in photos?") },
+            text = {
+                Text(
+                    if (faces) "People are hidden and no new faces are looked for. You can also delete the faces, " +
+                        "people and names found so far from this device."
+                    else "Things are hidden from search and no more photos are looked at. You can also delete " +
+                        "the labels found so far from this device."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    turningOff = null
+                    // App scope: the deletion must finish even if Settings is left right away.
+                    container.appScope.launch { turnOff(context, container, feature, delete = true) }
+                }) { Text("Turn off and delete") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { turningOff = null }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        turningOff = null
+                        container.appScope.launch { turnOff(context, container, feature, delete = false) }
+                    }) { Text("Turn off") }
+                }
+            },
+        )
+    }
+
     if (themeDialog) {
         AlertDialog(
             onDismissRequest = { themeDialog = false },
@@ -266,6 +314,29 @@ fun SettingsScreen() {
             confirmButton = { TextButton(onClick = { themeDialog = false }) { Text("Close") } },
         )
     }
+}
+
+private enum class Feature { Labels, Faces }
+
+/**
+ * Turns an on-device indexing feature off: saves the setting, stops its worker and, when asked,
+ * deletes what it stored once the worker has really stopped (so it can't write after the wipe).
+ */
+private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean) {
+    val workName = if (feature == Feature.Faces) FaceIndexWorker.WORK_NAME else LabelIndexWorker.WORK_NAME
+    if (feature == Feature.Faces) {
+        container.settings.setFaceGrouping(false)
+        FaceIndexWorker.cancel(context)
+    } else {
+        container.settings.setLabelIndexing(false)
+        LabelIndexWorker.cancel(context)
+    }
+    if (!delete) return
+    withTimeoutOrNull(10_000) {
+        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(workName)
+            .first { infos -> infos.none { it.state == WorkInfo.State.RUNNING } }
+    }
+    if (feature == Feature.Faces) container.people.deleteAll() else container.searchIndex.deleteAll()
 }
 
 @Composable

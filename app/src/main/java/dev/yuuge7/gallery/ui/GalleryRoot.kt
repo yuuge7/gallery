@@ -40,6 +40,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +75,11 @@ import kotlinx.coroutines.launch
 @Composable
 fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
     val container = LocalAppContainer.current
-    val appState = remember { AppState() }
-    val actions = rememberMediaActions(container.media, appState.snackbar)
+    val appState = rememberSaveable(saver = AppState.Saver) { AppState() }
+    val actions = rememberMediaActions(container.media, appState.snackbar) { id ->
+        // Only an open viewer follows; a stale target would make a later viewer jump.
+        if (appState.viewer != null) appState.viewerJumpTo = id
+    }
 
     CompositionLocalProvider(LocalAppState provides appState, LocalMediaActions provides actions) {
         Box(
