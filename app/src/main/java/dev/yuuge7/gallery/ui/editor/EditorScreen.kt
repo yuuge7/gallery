@@ -76,6 +76,7 @@ import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.viewer.ZoomState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,14 +140,16 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
         if (params.isIdentity) onClose(null) else confirmDiscard = true
     }
 
-    BackHandler { cancel() }
+    // While a copy is being written, leaving would only look like a discard: the file still appears.
+    // Back is swallowed and Cancel disabled until the save is through.
+    BackHandler { if (!saving) cancel() }
 
     fun save() {
         saving = true
         scope.launch {
             var reduced = false
             val uri = withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     // Full resolution when memory allows; a 50 MP photo on a small heap is saved smaller.
                     // Bitmap pixels live in native memory, not the Java heap: what limits them is the
                     // RAM the system can still give before it starts killing apps. Use half of it.
@@ -161,7 +164,13 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
                     } finally {
                         out.recycle()
                     }
-                }.onFailure { Log.w("Editor", "Saving edit failed", it) }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // Includes OutOfMemoryError: a failed save is reported, never a crash.
+                    Log.w("Editor", "Saving edit failed", e)
+                    null
+                }
             }
             saving = false
             if (uri != null) {
@@ -188,7 +197,7 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { cancel() }) { Text("Cancel") }
+                    TextButton(onClick = { cancel() }, enabled = !saving) { Text("Cancel") }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = { save() }, enabled = !params.isIdentity && !saving && base != null) {
                         if (saving) {

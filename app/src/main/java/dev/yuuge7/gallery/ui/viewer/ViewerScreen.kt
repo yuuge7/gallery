@@ -560,7 +560,10 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                 BottomAction(Icons.Outlined.DeleteForever, "Delete") { confirmDelete = true }
                             }
                             ViewerMode.External -> {
-                                BottomAction(Icons.Outlined.Share, "Share") { actions.share(listOf(current)) }
+                                // A file:// link can't be handed to another app (Android blocks it).
+                                if (MediaActions.canShare(current)) {
+                                    BottomAction(Icons.Outlined.Share, "Share") { actions.share(listOf(current)) }
+                                }
                                 BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
                             }
                         }

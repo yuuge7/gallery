@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
@@ -130,6 +131,10 @@ class MediaActions internal constructor(
 
     fun share(items: List<MediaItem>) {
         if (items.isEmpty()) return
+        if (!items.all(::canShare)) {
+            message(if (items.size == 1) "This file can't be shared from here" else "Some of these files can't be shared from here")
+            return
+        }
         // Every URI travels in the intent; thousands overflow Android's 1 MB binder limit and crash.
         if (items.size > MAX_SHARE) {
             message("Can't share more than $MAX_SHARE items at once. Use Zip for big selections.")
@@ -360,6 +365,12 @@ class MediaActions internal constructor(
          */
         fun cleanFileName(raw: String): String =
             raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "").trim().trimStart('.').trim()
+
+        /**
+         * Only content:// links can be passed to other apps; a file:// one (a file another app opened
+         * with Gallery) makes Android throw FileUriExposedException.
+         */
+        fun canShare(item: MediaItem): Boolean = item.uri.scheme == ContentResolver.SCHEME_CONTENT
 
         fun folderName(relativePath: String) = relativePath.trimEnd('/').substringAfterLast('/')
 

@@ -96,8 +96,9 @@ abstract class LabelDao {
     ],
     // Mostly derived data (re-indexable), but people's names, hidden flags and "not this person"
     // answers are the user's: migrate when possible, rebuild only when no migration exists.
+    // Schemas are exported to app/schemas; MigrationTest checks every migration against them.
     version = 3,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class SearchDatabase : RoomDatabase() {
     abstract fun labelDao(): LabelDao

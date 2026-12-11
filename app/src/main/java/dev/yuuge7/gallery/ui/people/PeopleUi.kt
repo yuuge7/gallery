@@ -402,6 +402,8 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
     val visible by container.people.visible.collectAsStateWithLifecycle()
     val all by container.people.all.collectAsStateWithLifecycle()
     val hidden = remember(all) { all.filter { it.hidden && it.photoCount >= People.MIN_PHOTOS } }
+    // Groups too small to list yet, so a face found in 2-4 photos isn't simply missing without a word.
+    val small = remember(all) { all.count { !it.hidden && it.photoCount < People.MIN_PHOTOS } }
     var showHidden by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(FaceIndexWorker.WORK_NAME) }
@@ -477,6 +479,17 @@ fun PeopleScreen(navBar: @Composable () -> Unit) {
                     items(hidden, key = { "hidden-${it.id}" }) { person ->
                         PersonTile(person) { appState.push(Route.Person(person.id)) }
                     }
+                }
+            }
+            if (small > 0) {
+                item(key = "small", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        if (small == 1) "1 more person seen in fewer than ${People.MIN_PHOTOS} photos isn't listed yet."
+                        else "$small more people seen in fewer than ${People.MIN_PHOTOS} photos aren't listed yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                    )
                 }
             }
         }

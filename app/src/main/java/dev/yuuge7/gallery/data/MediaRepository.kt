@@ -9,6 +9,7 @@ import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -16,6 +17,8 @@ import android.provider.MediaStore.MediaColumns
 import android.provider.MediaStore.Files.FileColumns
 import android.util.Log
 import androidx.exifinterface.media.ExifInterface
+import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.mediaAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -34,9 +37,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
-import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 class MediaRepository(private val context: Context, scope: CoroutineScope) {
     private val resolver: ContentResolver = context.contentResolver
@@ -166,18 +167,22 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     /**
      * Which of [known] ids (rows an index holds) are really gone from the device, given the [live]
      * library. Items in the trash are not gone: restoring one must find its labels and people again.
-     * When the library can't be read at all (empty live list and empty trash, e.g. access lost),
-     * nothing is reported gone, so an index is never wiped by a failed or restricted query.
+     * A failed query reports nothing gone. An empty library (nothing live, nothing in the trash)
+     * counts only while storage is mounted and access is full: then everything really was deleted and
+     * its labels and faces must go too. Otherwise (storage not ready, access lost) the index is kept.
      */
     suspend fun goneIds(known: Collection<Long>, live: Collection<MediaItem>): List<Long> {
         val liveIds = live.mapTo(HashSet()) { it.id }
         val missing = known.filter { it !in liveIds }
         if (missing.isEmpty()) return emptyList()
         val trashed = withContext(Dispatchers.IO) { load(trashed = true) } ?: return emptyList()
-        if (live.isEmpty() && trashed.isEmpty()) return emptyList()
+        if (live.isEmpty() && trashed.isEmpty() && !libraryFullyReadable()) return emptyList()
         val trashedIds = trashed.mapTo(HashSet()) { it.id }
         return missing.filter { it !in trashedIds }
     }
+
+    private fun libraryFullyReadable(): Boolean =
+        Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED && mediaAccess(context) == MediaAccess.Full
 
     // ---- System confirmation requests. Launch the IntentSender; RESULT_OK means applied. ----
 
@@ -311,20 +316,22 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * Makes a pending row visible. Publishing rescans the file and MediaStore takes DATE_TAKEN from its
      * EXIF (a DATE_TAKEN written by the app is ignored). It trusts an EXIF time without a zone offset only
      * when it is within a day of the file's mtime, which for a fresh copy is now, so old photos would come
-     * out undated. The time the original is shown with is written with its offset first.
+     * out undated. [CaptureExif.plan] decides what to write first so the capture time survives.
      */
     private fun publish(target: Uri, mimeType: String, dateTaken: Long) {
-        if (dateTaken > 0 && mimeType in EXIF_WRITABLE) {
+        if (mimeType in EXIF_WRITABLE) {
             runCatching {
                 resolver.openFileDescriptor(target, "rw")!!.use { pfd ->
                     val exif = ExifInterface(pfd.fileDescriptor)
-                    val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                    val readable = original != null && EXIF_DATE_SHAPE.matches(original) &&
-                        exif.hasAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
-                    if (!readable) {
-                        val at = Instant.ofEpochMilli(dateTaken).atZone(ZoneId.systemDefault())
-                        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, EXIF_DATE.format(at))
-                        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, EXIF_OFFSET.format(at))
+                    val plan = CaptureExif.plan(
+                        exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+                        exif.hasAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL),
+                        dateTaken,
+                        ZoneId.systemDefault(),
+                    )
+                    if (plan != null) {
+                        plan.dateTimeOriginal?.let { exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, it) }
+                        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, plan.offset)
                         exif.saveAttributes()
                     }
                 }
@@ -374,9 +381,6 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         )
 
         private val EXIF_WRITABLE = setOf("image/jpeg", "image/png", "image/webp")
-        private val EXIF_DATE = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
-        private val EXIF_OFFSET = DateTimeFormatter.ofPattern("xxx")
-        private val EXIF_DATE_SHAPE = Regex("""\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}""")
 
         private val COPIED_EXIF_TAGS = listOf(
             ExifInterface.TAG_DATETIME_ORIGINAL,

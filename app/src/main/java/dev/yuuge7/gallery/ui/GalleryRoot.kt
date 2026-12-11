@@ -13,10 +13,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Photo
@@ -106,15 +109,17 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
             SnackbarHost(
                 appState.snackbar,
                 // Over the editor's tool rows a bottom snackbar would hide Rotate/Flip; show it up top there.
+                // Insets ignore visibility: the viewer hides the system bars when its controls hide, and
+                // a snackbar that jumped with them would move away from under the finger tapping Undo.
                 if (appState.editing != null) {
                     Modifier
                         .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                         .padding(top = 64.dp)
                 } else {
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
                         .padding(bottom = 88.dp)
                 },
             )

@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
 }
 
 // Release builds get their version from CI (see .github/workflows/release.yml):
@@ -34,6 +35,7 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -103,6 +105,12 @@ android {
     }
 }
 
+// Exported Room schemas (committed): one JSON per database version, so migrations can be tested
+// (app/src/androidTest, MigrationTest) against the exact tables each released version created.
+room {
+    schemaDirectory("$projectDir/schemas")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -149,4 +157,13 @@ dependencies {
     implementation(libs.litert)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.room.testing)
+    constraints {
+        // Lifecycle brings 1.7.3 into the app; room-testing (MigrationTest) needs 1.8.x. The test APK
+        // runs on the app's copy, so the app must carry the newer one (same API, unused code is stripped).
+        implementation(libs.kotlinx.serialization.core)
+    }
 }

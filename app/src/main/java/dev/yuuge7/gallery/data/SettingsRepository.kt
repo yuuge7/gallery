@@ -2,6 +2,7 @@ package dev.yuuge7.gallery.data
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,12 +12,13 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.yuuge7.gallery.ui.grid.GridLevel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 
 enum class ThemeMode(val label: String) { System("System default"), Light("Light"), Dark("Dark") }
@@ -32,7 +34,14 @@ data class Settings(
     val showMemories: Boolean = true,
 )
 
-private val Context.dataStore by preferencesDataStore(name = "settings")
+/** A damaged settings file is replaced with defaults instead of failing every read and write. */
+private val Context.dataStore by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { e ->
+        Log.w("Settings", "Settings file damaged; starting from defaults", e)
+        emptyPreferences()
+    },
+)
 
 class SettingsRepository(private val context: Context, scope: CoroutineScope) {
     private object Keys {
@@ -47,11 +56,13 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
 
     /** Null until the stored settings are read for the first time. */
     private val stored: StateFlow<Settings?> = context.dataStore.data
-        // An unreadable file (or any other read failure) falls back to defaults: the UI waits for the
-        // first value, so a rethrown error would leave the screen blank for good.
-        .catch { e ->
-            Log.w("Settings", "Couldn't read settings", e)
-            emit(emptyPreferences())
+        // Any other read failure (I/O) shows defaults at once, because the UI waits for a first value,
+        // then keeps retrying: a flow ended by `catch` would ignore every later change until restart.
+        .retryWhen { e, attempt ->
+            Log.w("Settings", "Couldn't read settings (attempt ${attempt + 1})", e)
+            if (attempt == 0L) emit(emptyPreferences())
+            delay((1_000L shl attempt.coerceAtMost(5).toInt()))
+            true
         }
         .map { it.toSettings() }
         .stateIn(scope, SharingStarted.Eagerly, null)
