@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,8 +61,10 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -78,17 +81,36 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.util.Locale
 
-/** Builds the header/media entry list off the main thread, keeping the previous one until ready. */
+/**
+ * Builds the header/media entry list off the main thread, keeping the previous one until ready.
+ * A small list is built right away, so the grid shows on its first frame instead of after a gap.
+ */
 @Composable
-fun rememberTimeline(items: List<MediaItem>, grouping: Grouping): Pair<Grouping, Timeline>? {
-    var timeline by remember { mutableStateOf<Pair<Grouping, Timeline>?>(null) }
-    LaunchedEffect(items, grouping) {
-        val built = withContext(Dispatchers.Default) { TimelineBuilder.build(items, grouping, LocalDate.now()) }
-        timeline = grouping to built
+fun rememberTimeline(items: List<MediaItem>, grouping: Grouping, locale: Locale): Pair<Grouping, Timeline>? {
+    var built by remember {
+        mutableStateOf(
+            if (items.size <= SYNC_BUILD_MAX) BuiltTimeline(grouping, locale, TimelineBuilder.build(items, grouping, LocalDate.now(), locale = locale))
+            else null
+        )
     }
-    return timeline
+    LaunchedEffect(items, grouping, locale) {
+        val current = built
+        // Already built for exactly this (the synchronous first build): nothing to redo.
+        if (current != null && current.grouping == grouping && current.locale == locale && current.timeline.items === items) {
+            return@LaunchedEffect
+        }
+        val timeline = withContext(Dispatchers.Default) { TimelineBuilder.build(items, grouping, LocalDate.now(), locale = locale) }
+        built = BuiltTimeline(grouping, locale, timeline)
+    }
+    return built?.let { it.grouping to it.timeline }
 }
+
+private class BuiltTimeline(val grouping: Grouping, val locale: Locale, val timeline: Timeline)
+
+/** Lists up to this size are grouped on the main thread: it takes well under a frame. */
+private const val SYNC_BUILD_MAX = 2_000
 
 /**
  * The photo grid used everywhere: date headers, pinch to change density, long-press and
@@ -97,6 +119,7 @@ fun rememberTimeline(items: List<MediaItem>, grouping: Grouping): Pair<Grouping,
 @Composable
 fun MediaGrid(
     items: List<MediaItem>,
+    /** Columns on a phone held upright; see [columnsFor]. */
     columns: Int,
     grouping: Grouping,
     state: LazyGridState,
@@ -109,7 +132,22 @@ fun MediaGrid(
     leadingCount: Int = 0,
     leading: LazyGridScope.() -> Unit = {},
 ) {
-    val (builtGrouping, timeline) = rememberTimeline(items, grouping) ?: return
+    val locale = LocalConfiguration.current.locales[0]
+    val built = rememberTimeline(items, grouping, locale)
+    if (built == null) {
+        // A big library is still being grouped by date: say so instead of showing an empty page.
+        Box(
+            modifier
+                .fillMaxSize()
+                .padding(contentPadding),
+            contentAlignment = Alignment.Center,
+        ) { CircularProgressIndicator() }
+        return
+    }
+    val (builtGrouping, timeline) = built
+    // The column count is meant for a phone held upright; wider windows get more, same-sized cells.
+    val widthDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value }
+    val gridColumns = columnsFor(columns, widthDp)
     val appState = LocalAppState.current
     val selectionMode = selection.isNotEmpty()
     val thumbPx = THUMB_PX
@@ -142,7 +180,7 @@ fun MediaGrid(
 
     // Keep the same photo at the top after a pinch changes density.
     // The new timeline can arrive a frame after the column change; wait for it.
-    LaunchedEffect(timeline, columns) {
+    LaunchedEffect(timeline, gridColumns) {
         val anchor = zoomAnchor ?: return@LaunchedEffect
         if (builtGrouping != grouping) return@LaunchedEffect
         val idx = timeline.mediaIndexOf(anchor)
@@ -159,7 +197,7 @@ fun MediaGrid(
         val lazyIndex = leadingCount + timeline.entryIndexOf(idx)
         val visible = state.layoutInfo.visibleItemsInfo
         val fullyVisible = visible.any { it.index == lazyIndex && it.offset.y >= 0 && it.offset.y + it.size.height <= state.layoutInfo.viewportEndOffset - state.layoutInfo.afterContentPadding }
-        if (!fullyVisible) state.scrollToItem((lazyIndex - columns * 2).coerceAtLeast(0))
+        if (!fullyVisible) state.scrollToItem((lazyIndex - gridColumns * 2).coerceAtLeast(0))
     }
 
     fun mediaIndexAt(position: Offset): Int? {
@@ -182,7 +220,7 @@ fun MediaGrid(
 
     Box(modifier) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
+            columns = GridCells.Fixed(gridColumns),
             state = state,
             userScrollEnabled = !scrollPaused,
             contentPadding = contentPadding,
@@ -313,7 +351,7 @@ fun MediaGrid(
                     is HeaderEntry -> timeline.items.getOrNull(entry.start)
                     null -> timeline.items.firstOrNull()
                 }
-                item?.let { scrollLabelFor(it) }
+                item?.let { scrollLabelFor(it, locale = locale) }
             },
             topPadding = contentPadding.calculateTopPadding(),
             bottomPadding = contentPadding.calculateBottomPadding(),

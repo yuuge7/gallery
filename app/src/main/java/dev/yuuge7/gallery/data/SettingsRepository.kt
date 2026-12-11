@@ -3,6 +3,7 @@ package dev.yuuge7.gallery.data
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -12,6 +13,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.yuuge7.gallery.ui.grid.GridLevel
 import kotlinx.coroutines.CoroutineScope
+import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,14 +93,26 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         showMemories = this[Keys.showMemories] ?: true,
     )
 
-    suspend fun setTheme(mode: ThemeMode) = context.dataStore.edit { it[Keys.theme] = mode.name }
-    suspend fun setDynamicColor(on: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = on }
-    suspend fun setGridLevel(level: GridLevel) = context.dataStore.edit { it[Keys.gridLevel] = level.name }
-    suspend fun setLabelIndexing(on: Boolean) = context.dataStore.edit { it[Keys.labelIndexing] = on }
-    suspend fun setFaceGrouping(on: Boolean) = context.dataStore.edit { it[Keys.faceGrouping] = on }
-    suspend fun setShowMemories(on: Boolean) = context.dataStore.edit { it[Keys.showMemories] = on }
+    /**
+     * Saves a change. A failed write (disk full, storage error) is logged and reported as false
+     * instead of thrown: these run from UI coroutine scopes, where an exception would end the app.
+     */
+    private suspend fun save(change: suspend (MutablePreferences) -> Unit): Boolean = try {
+        context.dataStore.edit(change)
+        true
+    } catch (e: IOException) {
+        Log.w("Settings", "Couldn't save settings", e)
+        false
+    }
 
-    suspend fun setBucketHidden(bucketId: Long, hidden: Boolean) = context.dataStore.edit {
+    suspend fun setTheme(mode: ThemeMode) = save { it[Keys.theme] = mode.name }
+    suspend fun setDynamicColor(on: Boolean) = save { it[Keys.dynamicColor] = on }
+    suspend fun setGridLevel(level: GridLevel) = save { it[Keys.gridLevel] = level.name }
+    suspend fun setLabelIndexing(on: Boolean) = save { it[Keys.labelIndexing] = on }
+    suspend fun setFaceGrouping(on: Boolean) = save { it[Keys.faceGrouping] = on }
+    suspend fun setShowMemories(on: Boolean) = save { it[Keys.showMemories] = on }
+
+    suspend fun setBucketHidden(bucketId: Long, hidden: Boolean) = save {
         val current = it[Keys.hiddenBuckets].orEmpty()
         it[Keys.hiddenBuckets] = if (hidden) current + bucketId.toString() else current - bucketId.toString()
     }

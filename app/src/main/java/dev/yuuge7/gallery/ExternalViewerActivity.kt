@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import dev.yuuge7.gallery.data.MediaItem
+import java.io.File
 
 /**
  * Shows one photo or video another app asked us to open (ACTION_VIEW). Runs in its own task
@@ -46,6 +48,10 @@ private const val TAG = "ExternalViewer"
 internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
     if (intent?.action != Intent.ACTION_VIEW) return null
     val uri = intent.data ?: return null
+    if (isPrivateFile(context, uri)) {
+        Log.w(TAG, "Refusing to open a file in Gallery's private storage: $uri")
+        return null
+    }
     val resolver = context.contentResolver
     val mime = intent.type ?: runCatching { resolver.getType(uri) }.getOrNull() ?: "image/*"
     val isVideo = mime.startsWith("video")
@@ -112,4 +118,20 @@ private fun captureTime(context: Context, uri: Uri): Long {
             taken.takeIf { it > 0 } ?: (modifiedSec * 1000)
         } ?: 0L
     }.getOrDefault(0L)
+}
+
+/**
+ * A file:// link into Gallery's own private folders (its databases, caches). Any app may send a
+ * VIEW intent, but only Gallery can read those files: never open them on another app's behalf.
+ */
+internal fun isPrivateFile(context: Context, uri: Uri): Boolean {
+    if (uri.scheme != ContentResolver.SCHEME_FILE) return false
+    val path = uri.path ?: return true
+    val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return true
+    val privateDirs = listOfNotNull(
+        context.dataDir,
+        context.createDeviceProtectedStorageContext().dataDir,
+        context.externalCacheDir?.parentFile,
+    ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+    return privateDirs.any { dir -> file == dir || file.startsWith(dir) }
 }

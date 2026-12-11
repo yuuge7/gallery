@@ -20,6 +20,17 @@ enum class GridLevel(val columns: Int, val grouping: Grouping) {
     fun zoomOut(): GridLevel = entries.getOrElse(ordinal + 1) { this }
 }
 
+/** Width the column counts are meant for: a phone held upright. */
+const val PHONE_WIDTH_DP = 411f
+
+/**
+ * Columns for a grid [widthDp] wide that asks for [base] on a phone held upright. Wider screens
+ * (landscape, tablets, unfolded) get more columns, so cells keep about the same size instead of
+ * growing until only one row fits. Never fewer than [base].
+ */
+fun columnsFor(base: Int, widthDp: Float): Int =
+    if (widthDp <= 0f) base else maxOf(base, (widthDp * base / PHONE_WIDTH_DP).toInt())
+
 sealed interface GridEntry {
     val key: Any
 }

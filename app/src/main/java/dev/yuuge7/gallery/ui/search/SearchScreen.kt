@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Screenshot
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -156,7 +157,13 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
                 },
             )
 
-            list == null -> Box(Modifier.fillMaxSize())
+            // Searching a big library takes a moment: show it is working rather than a blank page.
+            list == null -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator() }
 
             list.isEmpty() -> Box(
                 Modifier

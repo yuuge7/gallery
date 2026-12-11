@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,10 +52,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
-/** "Mon, Dec 7, 2026 • 7:21 PM", or "… • 19:21" when the phone uses 24-hour time; current locale. */
-private fun takenLabel(context: Context, epochMs: Long): String {
+/**
+ * "Mon, Dec 7, 2026 • 7:21 PM", or "… • 19:21" when the phone uses 24-hour time. Field order and
+ * names follow [locale] (the app's language), e.g. "Mo., 7. Dez. 2026" in German.
+ */
+private fun takenLabel(context: Context, epochMs: Long, locale: Locale): String {
     val at = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
-    val day = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()).format(at)
+    val day = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "EEEMMMdyyyy"), locale).format(at)
     val time = DateFormat.getTimeFormat(context).format(Date(epochMs))
     return "$day • $time"
 }
@@ -62,6 +66,7 @@ private fun takenLabel(context: Context, epochMs: Long): String {
 @Composable
 fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
     val actions = LocalMediaActions.current
     var details by remember(item.id) { mutableStateOf(MediaDetails()) }
     LaunchedEffect(item.id) { details = MediaDetailsReader.read(context, item) }
@@ -76,7 +81,7 @@ fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
             // Unknown for some files opened from other apps; better no date than a wrong one.
             if (item.dateTaken > 0) {
                 Text(
-                    takenLabel(context, item.dateTaken),
+                    takenLabel(context, item.dateTaken, locale),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )

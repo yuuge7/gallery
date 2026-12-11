@@ -58,6 +58,9 @@ import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.people.PeopleSection
 import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import dev.yuuge7.gallery.ui.grid.columnsFor
 
 @Composable
 fun CollectionsScreen(navBar: @Composable () -> Unit) {
@@ -80,8 +83,10 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
         },
         bottomBar = navBar,
     ) { padding ->
+        // Two columns on a phone held upright, more on wider windows (see columnsFor).
+        val widthDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Fixed(columnsFor(2, widthDp)),
             state = gridState,
             contentPadding = PaddingValues(
                 start = 16.dp,

@@ -73,6 +73,7 @@ import coil3.compose.AsyncImage
 import dev.yuuge7.gallery.data.FaceThumb
 import dev.yuuge7.gallery.data.faces.FaceIndexWorker
 import dev.yuuge7.gallery.data.faces.People
+import dev.yuuge7.gallery.data.faces.PeopleCounts
 import dev.yuuge7.gallery.data.faces.PersonRow
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
@@ -416,7 +417,7 @@ fun PersonTile(person: PersonRow, avatar: Dp = 88.dp, onOpen: () -> Unit) {
     }
 }
 
-/** The People tab: everyone seen in at least [People.MIN_PHOTOS] photos. */
+/** The People tab: everyone seen in at least [People.MIN_PHOTOS] photos, and everyone named (see [PeopleCounts.isShown]). */
 @Composable
 fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
     val appState = LocalAppState.current
@@ -424,9 +425,10 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val visible by container.people.visible.collectAsStateWithLifecycle()
     val all by container.people.all.collectAsStateWithLifecycle()
-    val hidden = remember(all) { all.filter { it.hidden && it.photoCount >= People.MIN_PHOTOS } }
+    // Hidden people who would be listed if shown again (named ones too, whatever their photo count).
+    val hidden = remember(all) { all.filter { it.hidden && PeopleCounts.isShown(it.copy(hidden = false)) } }
     // Groups too small to list yet, so a face found in 2-4 photos isn't simply missing without a word.
-    val small = remember(all) { all.count { !it.hidden && it.photoCount in 1 until People.MIN_PHOTOS } }
+    val small = remember(all) { all.count { !it.hidden && it.photoCount > 0 && !PeopleCounts.isShown(it) } }
     var showHidden by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(FaceIndexWorker.WORK_NAME) }

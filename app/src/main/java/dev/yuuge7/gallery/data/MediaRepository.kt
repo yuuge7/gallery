@@ -31,11 +31,15 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 
@@ -54,12 +58,56 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             .debounce(DEBOUNCE_MS)
             .throttleLatest(BURST_MS)
 
-    /** Every non-trashed photo and video, newest first. Null until the first load finishes. */
+    /**
+     * Every non-trashed photo and video, newest first. Null until the first load finishes.
+     * Photos MediaStore keeps undated (see [readCaptureTimes]) are shown at once with their file
+     * time, then moved to their capture time as soon as it has been read from the file.
+     */
     val media: StateFlow<List<MediaItem>?> = changes()
-        .mapLatest { load(trashed = false) }
-        .filterNotNull()
+        .transformLatest {
+            val undated = ArrayList<MediaItem>()
+            val list = load(trashed = false, undated) ?: return@transformLatest
+            emit(list)
+            if (undated.isNotEmpty()) readCaptureTimes(list, undated)?.let { emit(it) }
+        }
         .flowOn(Dispatchers.IO)
         .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Capture times read from files MediaStore has no DATE_TAKEN for, by id. */
+    private class ExifDate(val dateModified: Long, val epochMs: Long)
+    private val exifDates = ConcurrentHashMap<Long, ExifDate>()
+
+    /**
+     * MediaStore drops an EXIF capture time that has no zone offset when it is more than a day from
+     * the file's modified time (old photos copied from a camera or another phone). Such photos would
+     * sort by the day they were copied, while copies Gallery makes of them (which get an offset) sort
+     * by when they were taken. Reads the time from the files of [undated] and returns [list] with it,
+     * or null when none had one. Remembered per file version, so each file is read once.
+     */
+    private suspend fun readCaptureTimes(list: List<MediaItem>, undated: List<MediaItem>): List<MediaItem>? {
+        val zone = ZoneId.systemDefault()
+        var found = false
+        for (item in undated) {
+            currentCoroutineContext().ensureActive()
+            val time = runCatching {
+                resolver.openInputStream(item.uri)?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    CaptureExif.captureTime(
+                        exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+                        exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL),
+                        zone,
+                    )
+                }
+            }.getOrNull() ?: 0L
+            exifDates[item.id] = ExifDate(item.dateModified, time)
+            if (time > 0) found = true
+        }
+        if (!found) return null
+        return list.map { item ->
+            val time = exifDates[item.id]?.takeIf { it.dateModified == item.dateModified }?.epochMs ?: 0L
+            if (time > 0 && item.dateTaken != time) item.copy(dateTaken = time) else item
+        }.sortedWith(NEWEST_FIRST)
+    }
 
     val trash: StateFlow<List<MediaItem>?> = changes()
         .mapLatest { load(trashed = true)?.sortedBy { it.dateExpires } }
@@ -98,8 +146,11 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         awaitClose { resolver.unregisterContentObserver(observer) }
     }.conflate()
 
-    /** Null when the query failed for a reason other than missing permission; callers keep the last list. */
-    private fun load(trashed: Boolean): List<MediaItem>? {
+    /**
+     * Null when the query failed for a reason other than missing permission; callers keep the last list.
+     * Photos without a capture time whose file was not looked at yet are added to [undated].
+     */
+    private fun load(trashed: Boolean, undated: MutableList<MediaItem>? = null): List<MediaItem>? {
         val args = Bundle().apply {
             putString(
                 ContentResolver.QUERY_ARG_SQL_SELECTION,
@@ -128,15 +179,24 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                 val iFavorite = c.getColumnIndexOrThrow(MediaColumns.IS_FAVORITE)
                 val iType = c.getColumnIndexOrThrow(FileColumns.MEDIA_TYPE)
                 val iExpires = c.getColumnIndexOrThrow(MediaColumns.DATE_EXPIRES)
+                val iOwner = c.getColumnIndexOrThrow(MediaColumns.OWNER_PACKAGE_NAME)
+                val self = context.packageName
                 while (c.moveToNext()) {
+                    val id = c.getLong(iId)
+                    val mime = c.getString(iMime).orEmpty()
+                    val isVideo = c.getInt(iType) == FileColumns.MEDIA_TYPE_VIDEO
                     val added = c.getLong(iAdded)
                     val modified = c.getLong(iModified)
-                    val taken = c.getLong(iTaken).takeIf { it > 0 }
-                        ?: (modified.takeIf { it > 0 } ?: added) * 1000
-                    out += MediaItem(
-                        id = c.getLong(iId),
+                    val stored = c.getLong(iTaken)
+                    // No DATE_TAKEN: the capture time read from the file, if it was read already.
+                    val fromFile = if (stored > 0) null else exifDates[id]?.takeIf { it.dateModified == modified }
+                    val taken = stored.takeIf { it > 0 }
+                        ?: fromFile?.epochMs?.takeIf { it > 0 }
+                        ?: ((modified.takeIf { it > 0 } ?: added) * 1000)
+                    val item = MediaItem(
+                        id = id,
                         displayName = c.getString(iName).orEmpty(),
-                        mimeType = c.getString(iMime).orEmpty(),
+                        mimeType = mime,
                         dateTaken = taken,
                         dateAdded = added,
                         dateModified = modified,
@@ -149,9 +209,12 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                         bucketName = c.getString(iBucketName) ?: "Internal storage",
                         relativePath = c.getString(iPath).orEmpty(),
                         isFavorite = c.getInt(iFavorite) == 1,
-                        isVideo = c.getInt(iType) == FileColumns.MEDIA_TYPE_VIDEO,
+                        isVideo = isVideo,
                         dateExpires = c.getLong(iExpires),
+                        ownedByApp = c.getString(iOwner) == self,
                     )
+                    out += item
+                    if (stored <= 0 && fromFile == null && !isVideo && mime in EXIF_DATED) undated?.add(item)
                 }
             }
         } catch (_: SecurityException) {
@@ -160,7 +223,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             Log.w(TAG, "MediaStore query failed", e)
             return null
         }
-        out.sortWith(compareByDescending<MediaItem> { it.dateTaken }.thenByDescending { it.id })
+        out.sortWith(NEWEST_FIRST)
         return out
     }
 
@@ -378,9 +441,15 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             MediaColumns.IS_FAVORITE,
             FileColumns.MEDIA_TYPE,
             MediaColumns.DATE_EXPIRES,
+            MediaColumns.OWNER_PACKAGE_NAME,
         )
 
         private val EXIF_WRITABLE = setOf("image/jpeg", "image/png", "image/webp")
+
+        /** Formats whose capture time [readCaptureTimes] looks for (cameras write these). */
+        private val EXIF_DATED = setOf("image/jpeg", "image/heic", "image/heif", "image/webp")
+
+        private val NEWEST_FIRST = compareByDescending<MediaItem> { it.dateTaken }.thenByDescending { it.id }
 
         private val COPIED_EXIF_TAGS = listOf(
             ExifInterface.TAG_DATETIME_ORIGINAL,

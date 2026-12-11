@@ -90,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -452,7 +453,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         .height(64.dp)
                 ) {
                 if (session.mode != ViewerMode.External && current.dateTaken > 0) {
-                    val (day, time) = remember(current.dateTaken) { viewerTitle(current.dateTaken) }
+                    val locale = LocalConfiguration.current.locales[0]
+                    val (day, time) = remember(current.dateTaken, locale) { viewerTitle(context, current.dateTaken, locale) }
                     Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(day, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                         Text(time, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
@@ -824,14 +826,17 @@ private fun VideoControls(
     }
 }
 
-/** "Dec 7" (or "Dec 7, 2024" in another year) and a localized time, like the viewer title of most gallery apps. */
-private fun viewerTitle(epochMs: Long): Pair<String, String> {
+/**
+ * "Dec 7" (or "Dec 7, 2024" in another year) and the time, like the viewer title of most gallery
+ * apps. Field order follows [locale] ("7. Dez."), and the time the phone's 12/24-hour setting.
+ */
+private fun viewerTitle(context: android.content.Context, epochMs: Long, locale: java.util.Locale): Pair<String, String> {
     val zone = java.time.ZoneId.systemDefault()
     val at = java.time.Instant.ofEpochMilli(epochMs).atZone(zone)
-    val locale = java.util.Locale.getDefault()
     val sameYear = at.year == java.time.LocalDate.now(zone).year
-    val day = java.time.format.DateTimeFormatter.ofPattern(if (sameYear) "MMM d" else "MMM d, yyyy", locale).format(at)
-    val time = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(locale).format(at)
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, if (sameYear) "MMMd" else "MMMdyyyy")
+    val day = java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(at)
+    val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(epochMs))
     return day to time
 }
 

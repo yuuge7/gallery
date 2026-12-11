@@ -31,6 +31,11 @@ data class MediaItem(
     val dateExpires: Long = 0,
     /** Set only for items opened from another app through a VIEW intent. */
     val externalUri: String? = null,
+    /**
+     * Created by Gallery itself (an edited or copied photo): it may change the file without asking
+     * Android for write access first.
+     */
+    val ownedByApp: Boolean = false,
 ) {
     val uri: Uri by lazy {
         externalUri?.let(Uri::parse) ?: ContentUris.withAppendedId(

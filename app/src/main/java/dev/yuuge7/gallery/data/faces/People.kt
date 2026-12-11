@@ -47,9 +47,9 @@ class People(
         .map { it.orEmpty() }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** What the People rows show: not hidden, seen in at least [MIN_PHOTOS] photos. */
+    /** What the People rows show; see [PeopleCounts.isShown]. */
     val visible: StateFlow<List<PersonRow>> = all
-        .map { list -> list.filter { !it.hidden && it.photoCount >= MIN_PHOTOS } }
+        .map { list -> list.filter(PeopleCounts::isShown) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val hiddenCount: StateFlow<Int> = all.map { list -> list.count { it.hidden } }
@@ -150,6 +150,14 @@ class People(
 }
 
 object PeopleCounts {
+    /**
+     * Whether the People lists show [person]: not hidden, and seen in at least [People.MIN_PHOTOS]
+     * photos. Someone the user named stays as long as one photo is left: their name must not vanish
+     * because a few photos were deleted or moved to the trash.
+     */
+    fun isShown(person: PersonRow): Boolean =
+        !person.hidden && (person.photoCount >= People.MIN_PHOTOS || (person.name != null && person.photoCount > 0))
+
     /**
      * [rows] with each person's photo count taken from [links] (who is in which photo), counting only
      * photos in [live]; ordered named first, then most photos. Null [live] (library not read yet)

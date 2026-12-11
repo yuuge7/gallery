@@ -3,6 +3,7 @@ package dev.yuuge7.gallery.data
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
@@ -26,6 +27,20 @@ object CaptureExif {
      * - A missing or unreadable one ("0000:00:00 00:00:00") is replaced by [dateTaken], the time the
      *   original is shown with; nothing is written when that is unknown too.
      */
+    /**
+     * The capture time an EXIF DateTimeOriginal (and OffsetTimeOriginal, when present) stands for, in
+     * epoch millis. Without an offset the time is read in [zone], as cameras write local time.
+     * Null when missing or unreadable ("0000:00:00 00:00:00").
+     */
+    fun captureTime(original: String?, offset: String?, zone: ZoneId): Long? {
+        val local = original?.trim()?.takeIf { SHAPE.matches(it) }
+            ?.let { runCatching { LocalDateTime.parse(it, DATE) }.getOrNull() } ?: return null
+        val at = offset?.trim()?.let { runCatching { ZoneOffset.of(it) }.getOrNull() }
+            ?.let { local.atOffset(it).toInstant() }
+            ?: local.atZone(zone).toInstant()
+        return at.toEpochMilli()
+    }
+
     fun plan(original: String?, hasOffset: Boolean, dateTaken: Long, zone: ZoneId): Write? {
         val local = original?.trim()?.takeIf { SHAPE.matches(it) }
             ?.let { runCatching { LocalDateTime.parse(it, DATE) }.getOrNull() }

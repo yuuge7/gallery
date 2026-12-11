@@ -320,11 +320,12 @@ private enum class Feature { Labels, Faces }
  * deletes what it stored (the workers check the setting before every write, so none lands after it).
  */
 private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean) {
+    // Not saved (storage error): leave everything as it is rather than delete while still "on".
     if (feature == Feature.Faces) {
-        container.settings.setFaceGrouping(false)
+        if (!container.settings.setFaceGrouping(false)) return
         FaceIndexWorker.cancel(context)
     } else {
-        container.settings.setLabelIndexing(false)
+        if (!container.settings.setLabelIndexing(false)) return
         LabelIndexWorker.cancel(context)
     }
     if (!delete) return

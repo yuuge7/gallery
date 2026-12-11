@@ -74,6 +74,14 @@ internal sealed interface RequestKind {
     }
 
     companion object {
+        /**
+         * True when [kind] needs no confirmation for [items]: a move or rename of files Gallery
+         * created itself, which it may change without a write grant. Trash, delete and favorites
+         * always go through Android's own request.
+         */
+        fun skipsConfirmation(kind: RequestKind, items: List<MediaItem>): Boolean =
+            kind.needsDetails && items.isNotEmpty() && items.all { it.ownedByApp }
+
         fun decode(value: String): RequestKind? = when {
             value == "trash" -> Trash
             value == "restore" -> Restore
@@ -173,6 +181,12 @@ class MediaActions internal constructor(
      */
     private fun request(items: List<MediaItem>, kind: RequestKind, onDone: () -> Unit = {}) {
         if (items.isEmpty()) return
+        // Gallery may already change files it created (edited copies, copies to a folder): asking
+        // Android to "allow Gallery to modify this photo" would only be an extra tap.
+        if (RequestKind.skipsConfirmation(kind, items)) {
+            scope.launch { approved(kind, items, items.size, onDone) }
+            return
+        }
         pending.request?.let { discard(it.file) }
         pending.restored?.let { discard(it.file) }
         pending.restored = null
