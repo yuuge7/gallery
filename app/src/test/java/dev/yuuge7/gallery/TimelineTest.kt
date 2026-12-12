@@ -52,6 +52,22 @@ class TimelineTest {
     }
 
     @Test
+    fun revealLandsOnTheDateHeaderOrTheRowAbove() {
+        // 2 items on Dec 7, then 20 on Dec 6.
+        val list = items.take(2) + (0 until 20).map { item(100L + it, LocalDateTime.of(2026, 12, 6, 23 - it, 0)) }
+        val t = TimelineBuilder.build(list, Grouping.Day, today, UTC, Locale.US)
+        // Entries: [h Today, 1, 2, h Yesterday, 100..119]
+        assertEquals(0, t.revealEntryOf(1, columns = 3))
+        assertEquals(3, t.revealEntryOf(t.mediaIndexOf(100), columns = 3))
+        assertEquals(3, t.revealEntryOf(t.mediaIndexOf(111), columns = 3)) // 12 cells below: 4 rows
+        val deep = t.mediaIndexOf(119) // 20 cells below the header
+        assertEquals(t.entryIndexOf(deep) - 3, t.revealEntryOf(deep, columns = 3))
+        val flat = TimelineBuilder.build(list, Grouping.None, today, UTC, Locale.US)
+        assertEquals(0, flat.revealEntryOf(1, columns = 3))
+        assertEquals(7, flat.revealEntryOf(10, columns = 3))
+    }
+
+    @Test
     fun noneGroupingHasNoHeaders() {
         val t = TimelineBuilder.build(items, Grouping.None, today, UTC, Locale.US)
         assertEquals(items.size, t.entries.size)

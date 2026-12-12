@@ -150,9 +150,14 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+    // Video trim and mute, saved as a new file.
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
     // Bundled on-device model: no download, no network.
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.face.detection)
+    // Bundled Latin text recognition: search finds words in photos (receipts, signs, screenshots).
+    implementation(libs.mlkit.text.recognition)
     // Runs the bundled AdaFace IR-18 face-embedding model (assets/models).
     implementation(libs.litert)
 

@@ -1,6 +1,8 @@
 package dev.yuuge7.gallery.ui.grid
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -10,6 +12,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,11 +48,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,6 +138,12 @@ fun MediaGrid(
     contentPadding: PaddingValues = PaddingValues(),
     leadingCount: Int = 0,
     leading: LazyGridScope.() -> Unit = {},
+    /** Scroll to this item's date header once, then call [onRevealed]. */
+    revealId: Long? = null,
+    onRevealed: () -> Unit = {},
+    /** Briefly mark this item's cell, then call [onFlashed]. */
+    flashId: Long? = null,
+    onFlashed: () -> Unit = {},
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val built = rememberTimeline(items, grouping, locale)
@@ -154,6 +167,7 @@ fun MediaGrid(
     val currentSelection by rememberUpdatedState(selection)
     val currentOnChange by rememberUpdatedState(onSelectionChange)
     val currentOnZoom by rememberUpdatedState(onZoom)
+    val currentOnRevealed by rememberUpdatedState(onRevealed)
     val haptics = LocalHapticFeedback.current
     var autoScroll by remember { mutableFloatStateOf(0f) }
     // Extends a drag selection to what is under the finger now; set while one runs, so cells that
@@ -192,10 +206,27 @@ fun MediaGrid(
         zoomAnchor = null
     }
 
+    // "Show in Photos": put the item's date header at the top, or, deep in a long day or month,
+    // the row above the item. Waits for the timeline of the current grouping.
+    LaunchedEffect(revealId, timeline) {
+        val id = revealId ?: return@LaunchedEffect
+        if (builtGrouping != grouping) return@LaunchedEffect
+        val idx = timeline.mediaIndexOf(id)
+        if (idx >= 0) {
+            val target = timeline.revealEntryOf(idx, gridColumns)
+            // The first header sits under the leading rows (memories): show those too.
+            state.scrollToItem(if (target == 0) 0 else leadingCount + target)
+            // Let the grid lay out at the new place before others read its layout info.
+            withFrameNanos { }
+        }
+        currentOnRevealed()
+    }
+
     // While the viewer is open, keep the photo it shows in view so closing lands on it.
     val viewerId = appState.viewerCurrentId
-    LaunchedEffect(viewerId, timeline) {
+    LaunchedEffect(viewerId, timeline, revealId) {
         val id = viewerId ?: return@LaunchedEffect
+        if (revealId != null) return@LaunchedEffect
         val idx = timeline.mediaIndexOf(id)
         if (idx < 0) return@LaunchedEffect
         val lazyIndex = leadingCount + timeline.entryIndexOf(idx)
@@ -358,6 +389,8 @@ fun MediaGrid(
                             selectionMode = selectionMode,
                             selected = selected,
                             hidden = viewerId == item.id,
+                            flash = flashId == item.id,
+                            onFlashed = onFlashed,
                             onClick = {
                                 if (selectionMode) {
                                     onSelectionChange(if (selected) selection - item.id else selection + item.id)
@@ -432,6 +465,8 @@ fun MediaCell(
     hidden: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    flash: Boolean = false,
+    onFlashed: () -> Unit = {},
 ) {
     val bounds = LocalAppState.current.thumbBounds
     val holder = remember(item.id) { BoundsHolder() }
@@ -521,6 +556,32 @@ fun MediaCell(
                     )
                 }
             }
+            if (flash) FlashOverlay(onFlashed)
         }
     }
+}
+
+/** Two quick pulses around a cell, so the eye finds the photo "Show in Photos" landed on. */
+@Composable
+private fun BoxScope.FlashOverlay(onDone: () -> Unit) {
+    val alpha = remember { Animatable(0f) }
+    val color = MaterialTheme.colorScheme.primary
+    val currentOnDone by rememberUpdatedState(onDone)
+    LaunchedEffect(Unit) {
+        repeat(2) {
+            alpha.animateTo(1f, tween(200))
+            alpha.animateTo(0f, tween(450))
+        }
+        currentOnDone()
+    }
+    Box(
+        Modifier
+            .matchParentSize()
+            .drawBehind {
+                val a = alpha.value
+                drawRect(color.copy(alpha = 0.25f * a))
+                val w = 3.dp.toPx()
+                drawRect(color.copy(alpha = a), topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w), style = Stroke(w))
+            }
+    )
 }

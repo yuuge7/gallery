@@ -57,6 +57,17 @@ class Timeline(
 
     fun entryIndexOf(mediaIndex: Int): Int = entryOfMedia[mediaIndex]
     fun mediaIndexOf(id: Long): Int = indexOfId[id] ?: -1
+
+    /**
+     * Entry to scroll to so media [mediaIndex] shows with its date: its header, or, when the item
+     * is more than [maxRows] rows of [columns] below it (or there are no headers), the row above it.
+     */
+    fun revealEntryOf(mediaIndex: Int, columns: Int, maxRows: Int = 4): Int {
+        val entry = entryOfMedia[mediaIndex]
+        val header = (entry downTo 0).firstOrNull { entries[it] is HeaderEntry }
+        return if (header != null && entry - header <= columns * maxRows) header
+        else (entry - columns).coerceAtLeast(0)
+    }
 }
 
 object TimelineBuilder {

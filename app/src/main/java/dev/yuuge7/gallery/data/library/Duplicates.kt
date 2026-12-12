@@ -1,0 +1,239 @@
+package dev.yuuge7.gallery.data.library
+
+import androidx.compose.runtime.Immutable
+import dev.yuuge7.gallery.data.MediaItem
+import kotlin.math.roundToInt
+
+/** Fingerprints of small gray images (row-major luminance 0..255). Pure math, no Android. */
+object ImageHash {
+    /**
+     * 64-bit difference hash: the image shrunk to 9×8, each bit telling whether a pixel is darker
+     * than its right neighbour. Survives resizing, recompression and small color changes.
+     */
+    fun dHash(gray: IntArray, width: Int, height: Int): Long {
+        val small = shrink(gray, width, height, 9, 8)
+        var hash = 0L
+        var bit = 0
+        for (y in 0 until 8) for (x in 0 until 8) {
+            if (small[y * 9 + x] < small[y * 9 + x + 1]) hash = hash or (1L shl bit)
+            bit++
+        }
+        return hash
+    }
+
+    /** Area-average resample to [w]×[h]. */
+    fun shrink(gray: IntArray, width: Int, height: Int, w: Int, h: Int): FloatArray {
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            val y0 = y * height / h
+            val y1 = maxOf(y0 + 1, (y + 1) * height / h)
+            for (x in 0 until w) {
+                val x0 = x * width / w
+                val x1 = maxOf(x0 + 1, (x + 1) * width / w)
+                var sum = 0L
+                for (yy in y0 until y1) for (xx in x0 until x1) sum += gray[yy * width + xx]
+                out[y * w + x] = sum.toFloat() / ((y1 - y0) * (x1 - x0))
+            }
+        }
+        return out
+    }
+
+    /** Variance of the 4-neighbour Laplacian: higher is sharper. */
+    fun sharpness(gray: IntArray, width: Int, height: Int): Float {
+        if (width < 3 || height < 3) return 0f
+        var sum = 0.0
+        var sumSq = 0.0
+        var n = 0
+        for (y in 1 until height - 1) for (x in 1 until width - 1) {
+            val i = y * width + x
+            val l = (4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - width] - gray[i + width]).toDouble()
+            sum += l
+            sumSq += l * l
+            n++
+        }
+        val mean = sum / n
+        return (sumSq / n - mean * mean).toFloat()
+    }
+
+    fun distance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
+
+    /** Side of the [tiny] image. */
+    const val TINY = 16
+
+    /** The image shrunk to [TINY]×[TINY], one unsigned byte of luminance per pixel. */
+    fun tiny(gray: IntArray, width: Int, height: Int): ByteArray {
+        val small = shrink(gray, width, height, TINY, TINY)
+        return ByteArray(small.size) { small[it].roundToInt().coerceIn(0, 255).toByte() }
+    }
+
+    /**
+     * How alike two [tiny] images are, or null when either is missing. Thresholds were measured on
+     * real pairs: re-saved and resized copies differ by at most a few levels anywhere; edited
+     * copies and burst shots keep a correlation above 0.95; different screenshots of the same app
+     * screen, which share a coarse [dHash], fall to about 0.
+     */
+    fun likeness(a: ByteArray?, b: ByteArray?): Likeness? {
+        if (a == null || b == null || a.size != b.size || a.isEmpty()) return null
+        val n = a.size
+        var sumA = 0.0
+        var sumB = 0.0
+        var diff = 0L
+        var maxDiff = 0
+        for (i in 0 until n) {
+            val x = a[i].toInt() and 0xFF
+            val y = b[i].toInt() and 0xFF
+            sumA += x
+            sumB += y
+            val d = kotlin.math.abs(x - y)
+            diff += d
+            if (d > maxDiff) maxDiff = d
+        }
+        val meanDiff = diff.toDouble() / n
+        if (meanDiff <= COPY_MEAN_DIFF && maxDiff <= COPY_MAX_DIFF) return Likeness.Copy
+        val meanA = sumA / n
+        val meanB = sumB / n
+        var cov = 0.0
+        var varA = 0.0
+        var varB = 0.0
+        for (i in 0 until n) {
+            val x = (a[i].toInt() and 0xFF) - meanA
+            val y = (b[i].toInt() and 0xFF) - meanB
+            cov += x * y
+            varA += x * x
+            varB += y * y
+        }
+        // Nearly flat pictures (a dark pocket shot, a blank page) have no shape to correlate.
+        val flat = FLAT_STD * FLAT_STD * n
+        if (varA < flat || varB < flat) return if (meanDiff <= FLAT_MEAN_DIFF) Likeness.Alike else Likeness.Different
+        val correlation = cov / kotlin.math.sqrt(varA * varB)
+        return if (correlation >= MIN_CORRELATION) Likeness.Alike else Likeness.Different
+    }
+
+    private const val COPY_MEAN_DIFF = 2.0
+    private const val COPY_MAX_DIFF = 6
+    private const val MIN_CORRELATION = 0.9
+    private const val FLAT_STD = 4.0
+    private const val FLAT_MEAN_DIFF = 6.0
+}
+
+enum class Likeness { Copy, Alike, Different }
+
+/** Photos that look the same, best one first. */
+@Immutable
+data class DuplicateGroup(
+    val items: List<MediaItem>,
+    /** True when every photo is a near-exact copy; false for similar shots taken moments apart. */
+    val exact: Boolean,
+) {
+    val key: String get() = items.map { it.id }.sorted().joinToString(",")
+    val best: MediaItem get() = items.first()
+    /** Bytes freed by keeping only [best]. */
+    val savings: Long get() = items.drop(1).sumOf { it.size }
+}
+
+object DuplicateFinder {
+    /**
+     * Hashes this close may be the same picture (a copy, a resized, re-saved or edited version);
+     * [ImageHash.likeness] confirms it.
+     */
+    const val EXACT_DISTANCE = 4
+
+    /** Hashes this close, taken within [BURST_MS] of each other, are shots of the same moment. */
+    const val SIMILAR_DISTANCE = 10
+    const val BURST_MS = 60_000L
+
+    /**
+     * Groups photos that look alike. Nothing is decided here: the caller shows the groups and the
+     * user chooses what, if anything, goes to the trash. [notDuplicates] are pairs the user said
+     * are different photos; they never end up in the same group because of each other.
+     */
+    fun find(
+        items: List<MediaItem>,
+        info: Map<Long, MediaInfoEntity>,
+        notDuplicates: Set<Pair<Long, Long>> = emptySet(),
+    ): List<DuplicateGroup> {
+        val photos = items.filter { !it.isVideo && (info[it.id]?.dhash ?: 0L) != 0L && info[it.id]?.dateModified == it.dateModified }
+        if (photos.size < 2) return emptyList()
+        val hash = LongArray(photos.size) { info.getValue(photos[it].id).dhash }
+        val tiny = Array(photos.size) { info.getValue(photos[it].id).tiny }
+        val parent = IntArray(photos.size) { it }
+        fun root(i: Int): Int {
+            var r = i
+            while (parent[r] != r) r = parent[r]
+            var j = i
+            while (parent[j] != r) { val next = parent[j]; parent[j] = r; j = next }
+            return r
+        }
+        val exactPairs = HashSet<Long>()
+        fun link(i: Int, j: Int, exact: Boolean) {
+            val a = photos[i].id
+            val b = photos[j].id
+            if ((minOf(a, b) to maxOf(a, b)) in notDuplicates) return
+            parent[root(i)] = root(j)
+            if (exact) exactPairs += pairKey(i, j)
+        }
+
+        // Near-exact copies: within distance 4, so at least one of five 13-bit bands is equal
+        // (pigeonhole). Compare only photos that share a band.
+        val bands = 5
+        for (band in 0 until bands) {
+            val buckets = HashMap<Long, MutableList<Int>>()
+            for (i in photos.indices) buckets.getOrPut((hash[i] ushr (band * 13)) and 0x1FFF) { ArrayList() } += i
+            for (bucket in buckets.values) {
+                if (bucket.size < 2 || bucket.size > 2_000) continue
+                for (x in bucket.indices) for (y in x + 1 until bucket.size) {
+                    val i = bucket[x]
+                    val j = bucket[y]
+                    if (ImageHash.distance(hash[i], hash[j]) > EXACT_DISTANCE) continue
+                    // The coarse hash only finds candidates; the tiny image decides. Without one
+                    // (an older row) the hash alone counts.
+                    when (ImageHash.likeness(tiny[i], tiny[j])) {
+                        Likeness.Copy, null -> link(i, j, exact = true)
+                        Likeness.Alike -> link(i, j, exact = false)
+                        Likeness.Different -> Unit
+                    }
+                }
+            }
+        }
+        // Similar shots: neighbours in time (the list is sorted newest first, as the library is).
+        val byTime = photos.indices.sortedBy { photos[it].dateTaken }
+        for (x in byTime.indices) {
+            var y = x + 1
+            while (y < byTime.size && photos[byTime[y]].dateTaken - photos[byTime[x]].dateTaken <= BURST_MS) {
+                val i = byTime[x]
+                val j = byTime[y]
+                if (ImageHash.distance(hash[i], hash[j]) <= SIMILAR_DISTANCE &&
+                    ImageHash.likeness(tiny[i], tiny[j]) != Likeness.Different
+                ) link(i, j, exact = false)
+                y++
+            }
+        }
+
+        val groups = photos.indices.groupBy { root(it) }.values.filter { it.size >= 2 }
+        return groups.map { members ->
+            val list = members.map { photos[it] }
+            // Exact when every photo is a near-copy of another one in the group.
+            val exact = members.all { m -> members.any { o -> o != m && pairKey(m, o) in exactPairs } }
+            DuplicateGroup(rank(list, info), exact)
+        }.sortedByDescending { it.items.maxOf { item -> item.dateTaken } }
+    }
+
+    /**
+     * Best first: a favorite, then the most pixels, then the sharpest, then the biggest file,
+     * then the oldest (usually the original rather than a copy).
+     */
+    fun rank(items: List<MediaItem>, info: Map<Long, MediaInfoEntity>): List<MediaItem> =
+        items.sortedWith(
+            compareByDescending<MediaItem> { it.isFavorite }
+                .thenByDescending { it.width.toLong() * it.height }
+                .thenByDescending { sharpnessBucket(info[it.id]?.sharpness ?: -1f) }
+                .thenByDescending { it.size }
+                .thenBy { it.dateAdded }
+                .thenBy { it.id }
+        )
+
+    /** Sharpness differences under ~15% are noise from recompression; treat them as equal. */
+    private fun sharpnessBucket(v: Float): Int = if (v <= 0f) 0 else (kotlin.math.ln(v.toDouble()) / 0.15).toInt()
+
+    private fun pairKey(i: Int, j: Int): Long = minOf(i, j).toLong() shl 32 or maxOf(i, j).toLong()
+}

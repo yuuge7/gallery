@@ -134,6 +134,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         MediaSource.RecentlyAdded -> media.map { list ->
             list?.sortedWith(compareByDescending<MediaItem> { it.dateAdded }.thenByDescending { it.id })?.take(500)
         }
+        // Kept in the app's database: see AppContainer.observe.
+        is MediaSource.UserAlbum, is MediaSource.Place -> kotlinx.coroutines.flow.flowOf(null)
     }
 
     private fun observe(uri: Uri): Flow<Unit> = callbackFlow {
@@ -439,6 +441,37 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited copy failed", e)
+            runCatching { resolver.delete(target, null, null) }
+            null
+        }
+    }
+
+    /**
+     * Saves an edited video ([file], an MP4 made by the video editor) next to the original, or in
+     * Movies/ when that folder can't hold videos. The original is never changed.
+     */
+    suspend fun saveEditedVideo(original: MediaItem, file: java.io.File): Uri? = withContext(Dispatchers.IO) {
+        val folder = original.relativePath.takeIf { MediaFolders.accepts(it, isVideo = true) } ?: "Movies/"
+        val values = ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, "${FileNames.editedBaseName(original.baseName)}.mp4")
+            put(MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaColumns.RELATIVE_PATH, folder)
+            put(MediaColumns.DATE_TAKEN, original.dateTaken)
+            put(MediaColumns.IS_PENDING, 1)
+        }
+        val target = runCatching { resolver.insert(MediaFolders.collection(folder, isVideo = true), values) }
+            .onFailure { Log.w(TAG, "Saving edited video failed", it) }.getOrNull()
+            ?: return@withContext null
+        try {
+            resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+            resolver.update(target, ContentValues().apply {
+                put(MediaColumns.IS_PENDING, 0)
+                // Kept when the file itself carries no capture time (the editor's output has none).
+                put(MediaColumns.DATE_TAKEN, original.dateTaken)
+            }, null, null)
+            target
+        } catch (e: Exception) {
+            Log.w(TAG, "Saving edited video failed", e)
             runCatching { resolver.delete(target, null, null) }
             null
         }

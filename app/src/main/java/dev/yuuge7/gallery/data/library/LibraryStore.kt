@@ -1,0 +1,147 @@
+package dev.yuuge7.gallery.data.library
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * What [MediaInfoWorker] read from one photo or video at one version of the file: a fingerprint for
+ * finding duplicates, where it was taken, and the text in it. Re-read when the file changes.
+ */
+@Entity(tableName = "media_info")
+data class MediaInfoEntity(
+    @PrimaryKey val mediaId: Long,
+    val dateModified: Long,
+    /** 64-bit difference hash of a small gray copy; 0 when the file couldn't be read. */
+    val dhash: Long,
+    /** How sharp the photo looks (variance of the Laplacian); -1 when unknown. */
+    val sharpness: Float,
+    /**
+     * The photo shrunk to [ImageHash.TINY]×[ImageHash.TINY] gray pixels. Tells apart pictures whose
+     * coarse [dhash] collides (screenshots of the same screen layout, an edited copy) from true copies.
+     */
+    @Suppress("ArrayInDataClass") val tiny: ByteArray?,
+    val latitude: Double?,
+    val longitude: Double?,
+    /** Nearest town, "City, Country", from the bundled place list. */
+    val place: String?,
+    /** Words found in the photo; null when none or not looked for. */
+    val text: String?,
+    /** Whether text recognition ran on this version (it only runs while search indexing is on). */
+    val textScanned: Boolean,
+)
+
+/** An album the user made. Its photos stay where they are on the device; this only lists them. */
+@Entity(tableName = "user_albums")
+data class UserAlbumEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long,
+)
+
+@Entity(tableName = "user_album_items", primaryKeys = ["albumId", "mediaId"], indices = [Index("mediaId")])
+data class UserAlbumItemEntity(val albumId: Long, val mediaId: Long, val addedAt: Long)
+
+/** A pair of photos the user said are not duplicates (smaller id first). */
+@Entity(tableName = "not_duplicates", primaryKeys = ["a", "b"])
+data class NotDuplicateEntity(val a: Long, val b: Long)
+
+@Dao
+abstract class LibraryDao {
+    // ---- Media info ----
+
+    @Query("SELECT * FROM media_info")
+    abstract suspend fun allInfo(): List<MediaInfoEntity>
+
+    @Query("SELECT mediaId, dateModified, textScanned FROM media_info")
+    abstract suspend fun infoVersions(): List<InfoVersion>
+
+    @Query("SELECT COUNT(*) FROM media_info")
+    abstract fun observeInfoCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putInfo(rows: List<MediaInfoEntity>)
+
+    @Query("DELETE FROM media_info WHERE mediaId IN (:ids)")
+    protected abstract suspend fun deleteInfo(ids: List<Long>)
+
+    @Query("DELETE FROM user_album_items WHERE mediaId IN (:ids)")
+    protected abstract suspend fun deleteAlbumItemsOf(ids: List<Long>)
+
+    @Query("DELETE FROM not_duplicates WHERE a IN (:ids) OR b IN (:ids)")
+    protected abstract suspend fun deleteNotDuplicatesOf(ids: List<Long>)
+
+    @Query("UPDATE media_info SET text = NULL, textScanned = 0")
+    abstract suspend fun clearText()
+
+    /** Photos really deleted from the device (see GoneIds): nothing about them is kept. */
+    @Transaction
+    open suspend fun forget(ids: List<Long>) {
+        ids.chunked(400).forEach {
+            deleteInfo(it)
+            deleteAlbumItemsOf(it)
+            deleteNotDuplicatesOf(it)
+        }
+    }
+
+    // ---- User albums ----
+
+    @Query("SELECT * FROM user_albums ORDER BY createdAt DESC")
+    abstract fun observeAlbums(): Flow<List<UserAlbumEntity>>
+
+    @Query("SELECT * FROM user_album_items ORDER BY addedAt DESC")
+    abstract fun observeAlbumItems(): Flow<List<UserAlbumItemEntity>>
+
+    @Query("SELECT mediaId FROM user_album_items WHERE albumId = :albumId")
+    abstract fun observeAlbumMedia(albumId: Long): Flow<List<Long>>
+
+    @Query("SELECT mediaId FROM user_album_items WHERE albumId = :albumId")
+    abstract suspend fun albumMedia(albumId: Long): List<Long>
+
+    @Query("SELECT * FROM user_albums")
+    abstract suspend fun albums(): List<UserAlbumEntity>
+
+    @Insert
+    abstract suspend fun insertAlbum(album: UserAlbumEntity): Long
+
+    @Query("UPDATE user_albums SET name = :name WHERE id = :id")
+    abstract suspend fun renameAlbum(id: Long, name: String)
+
+    @Query("DELETE FROM user_albums WHERE id = :id")
+    protected abstract suspend fun deleteAlbumRow(id: Long)
+
+    @Query("DELETE FROM user_album_items WHERE albumId = :id")
+    protected abstract suspend fun deleteAlbumItems(id: Long)
+
+    @Transaction
+    open suspend fun deleteAlbum(id: Long) {
+        deleteAlbumItems(id)
+        deleteAlbumRow(id)
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun addItems(rows: List<UserAlbumItemEntity>)
+
+    @Query("DELETE FROM user_album_items WHERE albumId = :albumId AND mediaId IN (:ids)")
+    abstract suspend fun removeItems(albumId: Long, ids: List<Long>)
+
+    /** A photo moved as a copy (new id) stays in its albums. */
+    @Query("UPDATE OR IGNORE user_album_items SET mediaId = :to WHERE mediaId = :from")
+    abstract suspend fun replaceMedia(from: Long, to: Long)
+
+    // ---- Not duplicates ----
+
+    @Query("SELECT * FROM not_duplicates")
+    abstract fun observeNotDuplicates(): Flow<List<NotDuplicateEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun addNotDuplicates(rows: List<NotDuplicateEntity>)
+}
+
+data class InfoVersion(val mediaId: Long, val dateModified: Long, val textScanned: Boolean)

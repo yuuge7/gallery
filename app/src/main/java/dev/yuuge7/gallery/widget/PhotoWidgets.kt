@@ -1,0 +1,365 @@
+package dev.yuuge7.gallery.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.util.Log
+import android.util.Size
+import android.view.View
+import android.widget.RemoteViews
+import androidx.core.graphics.createBitmap
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import dev.yuuge7.gallery.GalleryApp
+import dev.yuuge7.gallery.MainActivity
+import dev.yuuge7.gallery.R
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.MediaSource
+import dev.yuuge7.gallery.data.Memories
+import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.mediaAccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Random
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+/** Shared behavior of the photo widgets; each kind is its own provider so it has its own entry in the picker. */
+abstract class PhotoWidgetProvider(private val kind: WidgetKind) : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        // Widgets placed without the setup screen (it is optional for memories) get the default look.
+        ids.forEach { id -> if (WidgetStore.get(context, id) == null && kind == WidgetKind.Memories) WidgetStore.put(context, id, WidgetConfig(kind)) }
+        PhotoWidgets.refreshSoon(context)
+        PhotoWidgets.schedule(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: android.os.Bundle) {
+        PhotoWidgets.refreshSoon(context) // resized: draw at the new size
+    }
+
+    override fun onDeleted(context: Context, ids: IntArray) = WidgetStore.remove(context, ids)
+
+    override fun onDisabled(context: Context) {
+        if (PhotoWidgets.allIds(context).isEmpty()) PhotoWidgets.unschedule(context)
+    }
+}
+
+class MemoriesWidgetProvider : PhotoWidgetProvider(WidgetKind.Memories)
+class PeopleWidgetProvider : PhotoWidgetProvider(WidgetKind.People)
+class AlbumWidgetProvider : PhotoWidgetProvider(WidgetKind.Album)
+
+/** Redraws every widget: a new photo each half hour, and right after one is set up or resized. */
+class WidgetRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        PhotoWidgets.drawAll(applicationContext)
+        return Result.success()
+    }
+}
+
+object PhotoWidgets {
+    private const val TAG = "PhotoWidgets"
+    const val EXTRA_OPEN_MEDIA = "dev.yuuge7.gallery.OPEN_MEDIA"
+
+    /** How long each widget keeps one photo. */
+    private const val ROTATE_MS = 30 * 60 * 1000L
+    private const val MAX_PX = 720
+
+    fun providers(context: Context) = listOf(
+        ComponentName(context, MemoriesWidgetProvider::class.java),
+        ComponentName(context, PeopleWidgetProvider::class.java),
+        ComponentName(context, AlbumWidgetProvider::class.java),
+    )
+
+    fun allIds(context: Context): List<Int> {
+        val manager = AppWidgetManager.getInstance(context)
+        return providers(context).flatMap { manager.getAppWidgetIds(it).toList() }
+    }
+
+    fun refreshSoon(context: Context) {
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "widget-now", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<WidgetRefreshWorker>().build()
+        )
+    }
+
+    fun schedule(context: Context) {
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            "widget-periodic",
+            ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<WidgetRefreshWorker>(30, TimeUnit.MINUTES).build(),
+        )
+    }
+
+    fun unschedule(context: Context) = WorkManager.getInstance(context).cancelUniqueWork("widget-periodic")
+
+    suspend fun drawAll(context: Context) {
+        val ids = allIds(context)
+        if (ids.isEmpty()) {
+            unschedule(context)
+            return
+        }
+        ids.forEach { id ->
+            try {
+                draw(context, id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Drawing widget $id failed", e)
+            }
+        }
+    }
+
+    /** What a widget shows now: the photo, a title and a line under it. */
+    private data class Pick(val item: MediaItem, val title: String, val subtitle: String)
+
+    private suspend fun draw(context: Context, id: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        val config = WidgetStore.get(context, id)
+        if (config == null) {
+            show(context, manager, id, null, null, "Tap to set up this widget", setup = true)
+            return
+        }
+        if (mediaAccess(context) == MediaAccess.None) {
+            show(context, manager, id, null, null, "Open Gallery to allow access to your photos")
+            return
+        }
+        val source = config.source
+        if (config.kind == WidgetKind.Album && source is MediaSource.UserAlbum && !albumExists(context, source.albumId)) {
+            show(context, manager, id, null, null, "This album was deleted. Tap to choose another", setup = true)
+            return
+        }
+        val pick = pick(context, id, config)
+        if (pick == null) {
+            val text = when (config.kind) {
+                WidgetKind.Memories -> "Your memories will show up here"
+                WidgetKind.People -> "No photos of this person yet"
+                WidgetKind.Album -> "This album is empty"
+            }
+            show(context, manager, id, null, null, text)
+            return
+        }
+        val bitmap = render(context, manager, id, pick.item, config.shape)
+        show(context, manager, id, pick, bitmap, null, shape = config.shape)
+    }
+
+    private suspend fun albumExists(context: Context, albumId: Long): Boolean =
+        (context.applicationContext as GalleryApp).container.library.dao.albums().any { it.id == albumId }
+
+    private suspend fun pick(context: Context, widgetId: Int, config: WidgetConfig): Pick? {
+        val container = (context.applicationContext as GalleryApp).container
+        val all = withTimeoutOrNull(15_000) { container.timeline.filterNotNull().first() } ?: return null
+        val zone = ZoneId.systemDefault()
+        val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+        fun date(item: MediaItem) = dateFormat.format(Instant.ofEpochMilli(item.dateTaken).atZone(zone))
+        val slot = System.currentTimeMillis() / ROTATE_MS
+        fun <T> choose(list: List<T>): T = list[Random(slot * 7919 + widgetId).nextInt(list.size)]
+
+        return when (config.kind) {
+            WidgetKind.Memories -> {
+                val memories = Memories.build(all, LocalDate.now(zone)).filter { it.key != "recent" }
+                if (memories.isNotEmpty()) {
+                    val memory = choose(memories)
+                    val item = choose(memory.items)
+                    Pick(item, memory.title, date(item))
+                } else {
+                    // No "on this day" yet: favorites, else any photo, so the widget is never blank.
+                    val pool = all.filter { !it.isVideo && it.isFavorite }.ifEmpty { all.filter { !it.isVideo && !it.isScreenshot } }
+                    if (pool.isEmpty()) null else choose(pool).let { Pick(it, if (it.isFavorite) "Favorites" else "From your library", date(it)) }
+                }
+            }
+            WidgetKind.People -> {
+                if (config.people.isEmpty()) return null
+                val wanted = config.people.toSet()
+                val links = container.searchDb.faceDao().personMedia().filter { it.personId in wanted }
+                val byMedia = links.groupBy({ it.mediaId }, { it.personId })
+                val pool = all.filter { !it.isVideo && it.id in byMedia }
+                if (pool.isEmpty()) return null
+                val item = choose(pool)
+                val names = withTimeoutOrNull(5_000) { container.people.loaded.filterNotNull().first() }.orEmpty().associate { it.id to it.name }
+                val title = byMedia[item.id].orEmpty().mapNotNull { names[it] }.distinct().joinToString(" & ").ifEmpty { "People" }
+                Pick(item, title, date(item))
+            }
+            WidgetKind.Album -> {
+                val source = config.source ?: return null
+                val items = withTimeoutOrNull(10_000) { container.observe(source).filterNotNull().first() }.orEmpty()
+                val pool = items.filter { !it.isVideo }.ifEmpty { items }
+                if (pool.isEmpty()) return null
+                val item = choose(pool)
+                val title = (source as? MediaSource.UserAlbum)?.let { s ->
+                    container.library.dao.albums().firstOrNull { it.id == s.albumId }?.name
+                } ?: source.title
+                Pick(item, title, date(item))
+            }
+        }
+    }
+
+    /** The photo cropped to the widget's size and cut to its [shape]. */
+    private fun render(context: Context, manager: AppWidgetManager, id: Int, item: MediaItem, shape: WidgetShape): Bitmap? {
+        val options = manager.getAppWidgetOptions(id)
+        val density = context.resources.displayMetrics.density
+        val wDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 160).coerceAtLeast(60)
+        val hDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160).coerceAtLeast(60)
+        var w = (wDp * density).toInt()
+        var h = (hDp * density).toInt()
+        if (shape != WidgetShape.Rounded) {
+            val side = min(w, h)
+            w = side
+            h = side
+        }
+        val scale = min(1f, MAX_PX.toFloat() / maxOf(w, h))
+        w = (w * scale).toInt().coerceAtLeast(1)
+        h = (h * scale).toInt().coerceAtLeast(1)
+        val source = runCatching {
+            context.contentResolver.loadThumbnail(item.uri, Size(maxOf(w, h), maxOf(w, h)), null)
+        }.getOrNull() ?: return null
+        val out = createBitmap(w, h)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawPath(shapePath(shape, w.toFloat(), h.toFloat(), 20 * density * scale), paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(source, centerCrop(source.width, source.height, w, h), Rect(0, 0, w, h), paint)
+        source.recycle()
+        if (hasCaption(shape)) {
+            // Darken the bottom so the caption reads on any photo; drawn here, inside the frame,
+            // so it never shows past the photo's corners.
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+            paint.shader = LinearGradient(0f, h * 0.5f, 0f, h.toFloat(), 0x00000000, 0x99000000.toInt(), Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, h * 0.5f, w.toFloat(), h.toFloat(), paint)
+        }
+        return out
+    }
+
+    /** Words over the photo only where the frame leaves room for them. */
+    private fun hasCaption(shape: WidgetShape) = shape == WidgetShape.Rounded || shape == WidgetShape.Arch
+
+    private fun centerCrop(sw: Int, sh: Int, w: Int, h: Int): Rect {
+        val target = w.toFloat() / h
+        val have = sw.toFloat() / sh
+        return if (have > target) {
+            val cw = (sh * target).toInt()
+            Rect((sw - cw) / 2, 0, (sw - cw) / 2 + cw, sh)
+        } else {
+            val ch = (sw / target).toInt()
+            Rect(0, (sh - ch) / 2, sw, (sh - ch) / 2 + ch)
+        }
+    }
+
+    fun shapePath(shape: WidgetShape, w: Float, h: Float, corner: Float): Path = Path().apply {
+        when (shape) {
+            WidgetShape.Rounded -> addRoundRect(RectF(0f, 0f, w, h), corner, corner, Path.Direction.CW)
+            WidgetShape.Circle -> addOval(RectF(0f, 0f, w, h), Path.Direction.CW)
+            WidgetShape.Arch -> {
+                val r = w / 2
+                moveTo(0f, h)
+                lineTo(0f, r)
+                arcTo(RectF(0f, 0f, w, w), 180f, 180f)
+                lineTo(w, h - corner)
+                quadTo(w, h, w - corner, h)
+                lineTo(corner, h)
+                quadTo(0f, h, 0f, h - corner)
+                close()
+            }
+            WidgetShape.Flower -> {
+                val cx = w / 2
+                val cy = h / 2
+                val r = min(w, h) / 2
+                val steps = 240
+                for (i in 0..steps) {
+                    val t = 2 * PI * i / steps
+                    val rr = r * (0.88 + 0.12 * cos(8 * t))
+                    val x = (cx + rr * cos(t)).toFloat()
+                    val y = (cy + rr * sin(t)).toFloat()
+                    if (i == 0) moveTo(x, y) else lineTo(x, y)
+                }
+                close()
+            }
+        }
+    }
+
+    private fun show(
+        context: Context,
+        manager: AppWidgetManager,
+        id: Int,
+        pick: Pick?,
+        bitmap: Bitmap?,
+        message: String?,
+        setup: Boolean = false,
+        shape: WidgetShape = WidgetShape.Rounded,
+    ) {
+        val views = RemoteViews(context.packageName, R.layout.widget_photo)
+        if (pick != null && bitmap != null) {
+            views.setImageViewBitmap(R.id.widget_image, bitmap)
+            views.setViewVisibility(R.id.widget_image, View.VISIBLE)
+            views.setViewVisibility(R.id.widget_message, View.GONE)
+            views.setViewVisibility(R.id.widget_caption, if (hasCaption(shape)) View.VISIBLE else View.GONE)
+            views.setTextViewText(R.id.widget_title, pick.title)
+            views.setTextViewText(R.id.widget_subtitle, pick.subtitle)
+            views.setContentDescription(R.id.widget_image, "${pick.title}, ${pick.subtitle}")
+            views.setOnClickPendingIntent(R.id.widget_root, openIntent(context, id, pick.item.id))
+        } else {
+            views.setViewVisibility(R.id.widget_image, View.GONE)
+            views.setViewVisibility(R.id.widget_caption, View.GONE)
+            views.setViewVisibility(R.id.widget_message, View.VISIBLE)
+            views.setTextViewText(R.id.widget_message, message ?: "")
+            views.setOnClickPendingIntent(
+                R.id.widget_root,
+                if (setup) setupIntent(context, id) else openIntent(context, id, null),
+            )
+        }
+        manager.updateAppWidget(id, views)
+    }
+
+    private fun openIntent(context: Context, widgetId: Int, mediaId: Long?): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            if (mediaId != null) putExtra(EXTRA_OPEN_MEDIA, mediaId)
+        }
+        return PendingIntent.getActivity(context, widgetId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun setupIntent(context: Context, widgetId: Int): PendingIntent {
+        val intent = Intent(context, WidgetConfigActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+        }
+        return PendingIntent.getActivity(context, 100_000 + widgetId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** Which kind a widget is, from the provider it was placed with. */
+    fun kindOf(context: Context, id: Int): WidgetKind? {
+        val info = AppWidgetManager.getInstance(context).getAppWidgetInfo(id) ?: return null
+        return when (info.provider.className) {
+            MemoriesWidgetProvider::class.java.name -> WidgetKind.Memories
+            PeopleWidgetProvider::class.java.name -> WidgetKind.People
+            AlbumWidgetProvider::class.java.name -> WidgetKind.Album
+            else -> null
+        }
+    }
+}

@@ -1,5 +1,17 @@
 package dev.yuuge7.gallery.ui.album
 
+import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.text.style.TextOverflow
+import dev.yuuge7.gallery.data.AlbumSort
+import dev.yuuge7.gallery.data.KindFilter
+import dev.yuuge7.gallery.data.sortedFor
+import dev.yuuge7.gallery.ui.albums.albumNameError
+import dev.yuuge7.gallery.ui.common.TextInputDialog
+import kotlinx.coroutines.flow.map
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,26 +67,37 @@ import dev.yuuge7.gallery.ui.grid.Grouping
 import dev.yuuge7.gallery.ui.grid.MediaGrid
 import kotlinx.coroutines.launch
 
-/** A device folder or a smart collection (Favorites, Videos, Recently added). */
+/** A device folder, a smart collection (Favorites, Videos, Recently added), a user album or a place. */
 @Composable
 fun AlbumScreen(source: MediaSource) {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
+    val actions = LocalMediaActions.current
     val scope = rememberCoroutineScope()
-    val flow = remember(source) { container.media.observe(source) }
-    val items by flow.collectAsStateWithLifecycle(initialValue = null)
     val settings by container.settings.settings.collectAsStateWithLifecycle()
+    val sort = if (source == MediaSource.RecentlyAdded) AlbumSort.Newest else settings.albumSort
+    val filter = settings.albumFilter
+    // Sorted and filtered here, so the viewer pages through the same order the grid shows.
+    val flow = remember(source, sort, filter) { container.observe(source).map { it?.sortedFor(sort, filter) } }
+    val items by flow.collectAsStateWithLifecycle(initialValue = null)
     // The same zoom level as Photos: pinching here changes it there too, and it is kept.
     val level = settings.gridLevel
     var selection by remember(source) { mutableStateOf(emptySet<Long>()) }
     var menu by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val list = items
+    // A user album's name can change while it is open.
+    val userAlbums by container.library.albums.collectAsStateWithLifecycle()
+    val title = (source as? MediaSource.UserAlbum)?.let { s -> userAlbums.firstOrNull { it.id == s.albumId }?.name } ?: source.title
 
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
 
-    val grouping = when (source) {
-        is MediaSource.Folder, MediaSource.RecentlyAdded -> Grouping.None
+    val grouping = when {
+        sort == AlbumSort.Name || sort == AlbumSort.Largest -> Grouping.None
+        source is MediaSource.Folder || source == MediaSource.RecentlyAdded -> Grouping.None
         else -> level.grouping
     }
 
@@ -87,7 +110,7 @@ fun AlbumScreen(source: MediaSource) {
                     },
                     title = {
                         Column {
-                            Text(source.title)
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (list != null) {
                                 Text(
                                     if (list.size == 1) "1 item" else "${list.size} items",
@@ -98,19 +121,79 @@ fun AlbumScreen(source: MediaSource) {
                         }
                     },
                     actions = {
-                        if (source is MediaSource.Folder) {
-                            val hidden = source.bucketId in settings.hiddenBuckets
+                        Box {
+                            IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, "Sort and filter") }
+                            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                                if (source != MediaSource.RecentlyAdded) {
+                                    Text(
+                                        "Sort",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    )
+                                    AlbumSort.entries.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option.label) },
+                                            leadingIcon = { RadioButton(selected = option == sort, onClick = null) },
+                                            onClick = {
+                                                sortMenu = false
+                                                scope.launch { container.settings.setAlbumSort(option) }
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                }
+                                Text(
+                                    "Show",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                                KindFilter.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option.label) },
+                                        leadingIcon = { RadioButton(selected = option == filter, onClick = null) },
+                                        onClick = {
+                                            sortMenu = false
+                                            scope.launch { container.settings.setAlbumFilter(option) }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (source is MediaSource.Folder || source is MediaSource.UserAlbum) {
                             Box {
                                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More options") }
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Show in Photos") },
-                                        trailingIcon = { Checkbox(checked = !hidden, onCheckedChange = null) },
-                                        onClick = {
-                                            menu = false
-                                            scope.launch { container.settings.setBucketHidden(source.bucketId, !hidden) }
-                                        },
-                                    )
+                                    if (source is MediaSource.Folder) {
+                                        val hidden = source.bucketId in settings.hiddenBuckets
+                                        DropdownMenuItem(
+                                            text = { Text("Show in Photos") },
+                                            trailingIcon = { Checkbox(checked = !hidden, onCheckedChange = null) },
+                                            onClick = {
+                                                menu = false
+                                                scope.launch { container.settings.setBucketHidden(source.bucketId, !hidden) }
+                                            },
+                                        )
+                                    }
+                                    if (source is MediaSource.UserAlbum) {
+                                        DropdownMenuItem(
+                                            text = { Text("Rename album") },
+                                            leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) },
+                                            onClick = {
+                                                menu = false
+                                                renaming = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Delete album") },
+                                            leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                            onClick = {
+                                                menu = false
+                                                deleting = true
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -123,13 +206,24 @@ fun AlbumScreen(source: MediaSource) {
         },
         bottomBar = {
             if (selection.isNotEmpty()) {
-                LibrarySelectionBar(list.orEmpty().filter { it.id in selection }) { selection = emptySet() }
+                LibrarySelectionBar(
+                    list.orEmpty().filter { it.id in selection },
+                    userAlbumId = (source as? MediaSource.UserAlbum)?.albumId,
+                ) { selection = emptySet() }
             }
         },
     ) { padding ->
         when {
             list == null -> Loading(Modifier.padding(padding))
-            list.isEmpty() -> EmptyMessage("Nothing here yet", Modifier.padding(padding))
+            list.isEmpty() -> EmptyMessage(
+                when {
+                    source is MediaSource.UserAlbum && filter == KindFilter.All ->
+                        "No photos yet. Select photos anywhere and tap Album to add them."
+                    filter != KindFilter.All -> "No ${filter.label.lowercase()} here"
+                    else -> "Nothing here yet"
+                },
+                Modifier.padding(padding),
+            )
             else -> MediaGrid(
                 items = list,
                 columns = level.columns,
@@ -145,6 +239,36 @@ fun AlbumScreen(source: MediaSource) {
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
             )
         }
+    }
+
+    if (renaming && source is MediaSource.UserAlbum) {
+        TextInputDialog(
+            title = "Rename album",
+            initial = title,
+            confirm = "Rename",
+            onDismiss = { renaming = false },
+            error = ::albumNameError,
+            onConfirm = { name ->
+                renaming = false
+                container.appScope.launch { container.library.rename(source.albumId, name) }
+            },
+        )
+    }
+    if (deleting && source is MediaSource.UserAlbum) {
+        ConfirmDialog(
+            title = "Delete album?",
+            text = "The album \"$title\" is removed. Its photos and videos stay on your device.",
+            confirm = "Delete album",
+            onDismiss = { deleting = false },
+            onConfirm = {
+                deleting = false
+                appState.pop()
+                container.appScope.launch {
+                    container.library.delete(source.albumId)
+                    actions.message("Album deleted")
+                }
+            },
+        )
     }
 }
 

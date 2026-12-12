@@ -25,6 +25,8 @@ sealed interface Route {
     data object Trash : Route
     data class Person(val personId: Long) : Route
     data object Settings : Route
+    data object Duplicates : Route
+    data object Places : Route
 }
 
 enum class ViewerMode { Normal, Trash, External }
@@ -65,6 +67,7 @@ class AppState {
     var viewerJumpTo by mutableStateOf<Long?>(null)
 
     var editing by mutableStateOf<MediaItem?>(null)
+    var editingVideo by mutableStateOf<MediaItem?>(null)
     var story by mutableStateOf<Memory?>(null)
 
     val snackbar = SnackbarHostState()
@@ -74,6 +77,22 @@ class AppState {
     val photosGrid = LazyGridState()
     var photosSelection by mutableStateOf(emptySet<Long>())
     var searchQuery by mutableStateOf("")
+
+    /** Set by "Show in Photos": the Photos grid scrolls to this item's date, then clears it. */
+    var photosRevealId by mutableStateOf<Long?>(null)
+
+    /** The item "Show in Photos" landed on, marked briefly in the grid once the viewer is gone. */
+    var photosFlashId by mutableStateOf<Long?>(null)
+
+    /** Goes back to the Photos tab, scrolled to [id]'s date. The caller closes the viewer. */
+    fun showInPhotos(id: Long) {
+        stack.clear()
+        tab = Tab.Photos
+        photosSelection = emptySet()
+        story = null
+        photosFlashId = id
+        photosRevealId = id
+    }
 
     fun push(route: Route) {
         stack.add(route)
@@ -123,6 +142,8 @@ object RouteCodec {
     fun encode(route: Route): String = when (route) {
         Route.Trash -> "trash"
         Route.Settings -> "settings"
+        Route.Duplicates -> "duplicates"
+        Route.Places -> "places"
         is Route.Person -> "person:${route.personId}"
         is Route.Album -> "album:" + when (val s = route.source) {
             MediaSource.Timeline -> "timeline"
@@ -133,6 +154,8 @@ object RouteCodec {
             MediaSource.Trash -> "trash"
             // The title goes last: it may contain anything, including ':'.
             is MediaSource.Folder -> "folder:${s.bucketId}:${s.relativePath.length}:${s.relativePath}${s.title}"
+            is MediaSource.UserAlbum -> "user:${s.albumId}:${s.title}"
+            is MediaSource.Place -> "place:${s.name}"
         }
     }
 
@@ -140,6 +163,8 @@ object RouteCodec {
         when {
             value == "trash" -> Route.Trash
             value == "settings" -> Route.Settings
+            value == "duplicates" -> Route.Duplicates
+            value == "places" -> Route.Places
             value.startsWith("person:") -> Route.Person(value.removePrefix("person:").toLong())
             value.startsWith("album:") -> Route.Album(decodeSource(value.removePrefix("album:")) ?: return null)
             else -> null
@@ -153,7 +178,12 @@ object RouteCodec {
         "screenshots" -> MediaSource.Screenshots
         "recent" -> MediaSource.RecentlyAdded
         "trash" -> MediaSource.Trash
-        else -> if (v.startsWith("folder:")) {
+        else -> if (v.startsWith("user:")) {
+            val rest = v.removePrefix("user:")
+            MediaSource.UserAlbum(rest.substringBefore(':').toLong(), rest.substringAfter(':'))
+        } else if (v.startsWith("place:")) {
+            MediaSource.Place(v.removePrefix("place:"))
+        } else if (v.startsWith("folder:")) {
             val rest = v.removePrefix("folder:")
             val bucket = rest.substringBefore(':').toLong()
             val afterBucket = rest.substringAfter(':')

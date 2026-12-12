@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui.collections
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +58,12 @@ import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.common.Thumbnail
+import dev.yuuge7.gallery.ui.common.TextInputDialog
+import dev.yuuge7.gallery.ui.albums.NewAlbumCard
+import dev.yuuge7.gallery.ui.albums.UserAlbumCard
+import dev.yuuge7.gallery.ui.albums.albumNameError
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Place
 import dev.yuuge7.gallery.ui.people.PeopleSection
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalDensity
@@ -70,6 +78,8 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
+    val userAlbums by container.library.albums.collectAsStateWithLifecycle()
+    var creatingAlbum by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -101,6 +111,8 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
             item { ShortcutTile(Icons.Outlined.StarBorder, "Favorites") { appState.push(Route.Album(MediaSource.Favorites)) } }
             item { ShortcutTile(Icons.Outlined.VideoLibrary, "Videos") { appState.push(Route.Album(MediaSource.Videos)) } }
             item { ShortcutTile(Icons.Outlined.History, "Recently added") { appState.push(Route.Album(MediaSource.RecentlyAdded)) } }
+            item { ShortcutTile(Icons.Outlined.ContentCopy, "Duplicates") { appState.push(Route.Duplicates) } }
+            item { ShortcutTile(Icons.Outlined.Place, "Places") { appState.push(Route.Places) } }
             item { ShortcutTile(Icons.Outlined.Delete, "Trash") { appState.push(Route.Trash) } }
 
             item(span = { GridItemSpan(maxLineSpan) }, key = "people") {
@@ -110,12 +122,24 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
 
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
+                    "Albums",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                )
+            }
+            item(key = "new-album") { NewAlbumCard { creatingAlbum = true } }
+            items(userAlbums, key = { "user-${it.id}" }) { album ->
+                UserAlbumCard(album) { appState.push(Route.Album(MediaSource.UserAlbum(album.id, album.name))) }
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
                     "On this device",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
                 )
             }
-            items(albums, key = { it.bucketId }) { album ->
+            items(albums, key = { "folder-${it.bucketId}" }) { album ->
                 AlbumCard(
                     album = album,
                     hiddenFromPhotos = album.bucketId in settings.hiddenBuckets,
@@ -127,6 +151,30 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
             }
         }
     }
+    if (creatingAlbum) {
+        NewAlbumDialog(onDismiss = { creatingAlbum = false }) { id, name ->
+            appState.push(Route.Album(MediaSource.UserAlbum(id, name)))
+        }
+    }
+}
+
+@Composable
+private fun NewAlbumDialog(onDismiss: () -> Unit, onCreated: (Long, String) -> Unit) {
+    val container = LocalAppContainer.current
+    TextInputDialog(
+        title = "New album",
+        initial = "",
+        confirm = "Create",
+        onDismiss = onDismiss,
+        error = ::albumNameError,
+        onConfirm = { name ->
+            onDismiss()
+            container.appScope.launch {
+                val id = container.library.createAlbum(name, emptyList())
+                withContext(Dispatchers.Main) { onCreated(id, name.trim()) }
+            }
+        },
+    )
 }
 
 @Composable

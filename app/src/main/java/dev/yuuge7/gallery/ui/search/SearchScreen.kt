@@ -87,6 +87,7 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     val items by container.media.media.collectAsStateWithLifecycle()
     val labels by container.searchIndex.labelsById.collectAsStateWithLifecycle()
     val names by container.people.namesByMedia.collectAsStateWithLifecycle()
+    val extra by container.library.searchTerms.collectAsStateWithLifecycle()
     val things by container.searchIndex.things.collectAsStateWithLifecycle()
     val indexed by container.searchIndex.indexedCount.collectAsStateWithLifecycle()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -100,7 +101,7 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     // Results also feed the viewer, so it can page through them.
     val results = remember { MutableStateFlow<List<MediaItem>?>(null) }
     val resultList by results.collectAsStateWithLifecycle()
-    LaunchedEffect(query, items, labels, names, matcher) {
+    LaunchedEffect(query, items, labels, names, extra, matcher) {
         if (query.isBlank()) {
             results.value = null
             return@LaunchedEffect
@@ -108,9 +109,9 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
         delay(150)
         val all = items.orEmpty()
         results.value = withContext(Dispatchers.Default) {
-            // People's names count as labels of the photos they are in.
-            val terms = if (names.isEmpty()) labels else (labels.keys + names.keys).associateWith {
-                labels[it].orEmpty() + names[it].orEmpty()
+            // People's names, places and words in photos count as labels of the photos they are in.
+            val terms = if (names.isEmpty() && extra.isEmpty()) labels else (labels.keys + names.keys + extra.keys).associateWith {
+                labels[it].orEmpty() + names[it].orEmpty() + extra[it].orEmpty()
             }
             matcher.search(all, query, terms)
         }
@@ -284,7 +285,10 @@ private fun SearchHome(
         item {
             SectionTitle("Try searching for")
             Column(Modifier.padding(horizontal = 16.dp)) {
-                listOf("A month, like \"june\"", "A year, like \"2023\"", "A folder name", "A file name").forEach {
+                listOf(
+                    "A month, like \"june\"", "A year, like \"2023\"", "A town, like \"Paris\"",
+                    "Words in a photo, like \"receipt\"", "A folder name", "A file name",
+                ).forEach {
                     Text("• $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

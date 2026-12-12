@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">Gallery</string>
+    <string name="widget_memories_label">Memories</string>
+    <string name="widget_memories_description">Photos from this day in past years</string>
+    <string name="widget_people_label">People</string>
+    <string name="widget_people_description">Photos of the people you choose</string>
+    <string name="widget_album_label">Album</string>
+    <string name="widget_album_description">Photos from one album or folder</string>
+    <string name="widget_loading">Loading…</string>
+    <string name="widget_photo_description">Photo</string>
 </resources>

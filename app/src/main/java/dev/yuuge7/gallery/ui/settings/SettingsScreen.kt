@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui.settings
 
+import kotlinx.coroutines.sync.withLock
+import dev.yuuge7.gallery.data.library.MediaInfoWorker
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -117,6 +119,11 @@ fun SettingsScreen() {
                 }
             }
             item {
+                SwitchRow("Play motion photos", "Play the moment saved with a motion photo when you open it", settings.motionAutoplay) {
+                    scope.launch { container.settings.setMotionAutoplay(it) }
+                }
+            }
+            item {
                 val shown = albums.count { it.bucketId !in settings.hiddenBuckets }
                 ListItem(
                     headlineContent = { Text("Device folders in Photos") },
@@ -155,12 +162,13 @@ fun SettingsScreen() {
             item {
                 SwitchRow(
                     "Search by what's in photos",
-                    "Recognize things like food, pets and beaches with an on-device model. Nothing leaves your phone.",
+                    "Recognize things like food, pets and beaches, and words in photos, with on-device models. Nothing leaves your phone.",
                     settings.labelIndexing,
                 ) { on ->
                     if (on) {
                         scope.launch { container.settings.setLabelIndexing(true) }
                         LabelIndexWorker.enqueue(context)
+                        MediaInfoWorker.enqueue(context)
                     } else {
                         turningOff = Feature.Labels
                     }
@@ -230,7 +238,15 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("On-device models") },
                     supportingContent = {
-                        Text("Face grouping: AdaFace IR-18 (Kim et al., 2022), trained on WebFace4M, weights from CVLFace. Face detection and image labels: ML Kit.")
+                        Text("Face grouping: AdaFace IR-18 (Kim et al., 2022), trained on WebFace4M, weights from CVLFace. Face detection, image labels and text recognition: ML Kit.")
+                    },
+                )
+            }
+            item {
+                ListItem(
+                    headlineContent = { Text("Place names") },
+                    supportingContent = {
+                        Text("Town names come from a list stored in the app: GeoNames (geonames.org), CC BY 4.0. Photo locations never leave your phone.")
                     },
                 )
             }
@@ -332,7 +348,13 @@ private suspend fun turnOff(context: Context, container: AppContainer, feature: 
     // The workers check the setting under the same lock the deletion takes, so once the "off" is
     // visible to them, nothing they are still finishing can be written after the wipe.
     container.settings.settings.first { if (feature == Feature.Faces) !it.faceGrouping else !it.labelIndexing }
-    if (feature == Feature.Faces) container.people.deleteAll() else container.searchIndex.deleteAll()
+    if (feature == Feature.Faces) {
+        container.people.deleteAll()
+    } else {
+        container.searchIndex.deleteAll()
+        // Words read from photos go too; places and duplicate fingerprints are kept.
+        MediaInfoWorker.writeLock.withLock { container.library.dao.clearText() }
+    }
 }
 
 @Composable

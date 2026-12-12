@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui
 
+import kotlinx.coroutines.flow.first
+import dev.yuuge7.gallery.ui.editor.VideoEditorScreen
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,8 +58,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.faces.FaceIndexWorker
 import dev.yuuge7.gallery.data.search.LabelIndexWorker
+import dev.yuuge7.gallery.data.library.MediaInfoWorker
 import dev.yuuge7.gallery.ui.album.AlbumScreen
 import dev.yuuge7.gallery.ui.album.TrashScreen
+import dev.yuuge7.gallery.ui.duplicates.DuplicatesScreen
+import dev.yuuge7.gallery.ui.places.PlacesScreen
 import dev.yuuge7.gallery.ui.collections.CollectionsScreen
 import dev.yuuge7.gallery.ui.common.ArchiveProgress
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
@@ -76,7 +81,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
-fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
+fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openMediaId: Long? = null) {
     val container = LocalAppContainer.current
     val appState = rememberSaveable(saver = AppState.Saver) { AppState() }
     val actions = rememberMediaActions(container.media, appState.snackbar) { id ->
@@ -96,9 +101,9 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
                 }
                 ViewerScreen(session, onClosed = onExternalClose)
             } else {
-                Library(appState)
+                Library(appState, openMediaId)
             }
-            if (externalItem == null && appState.viewer == null && appState.story == null && appState.editing == null) {
+            if (externalItem == null && appState.viewer == null && appState.story == null && appState.editing == null && appState.editingVideo == null) {
                 ArchiveProgress(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -128,7 +133,7 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit) {
 }
 
 @Composable
-private fun Library(appState: AppState) {
+private fun Library(appState: AppState, openMediaId: Long?) {
     val container = LocalAppContainer.current
     val context = LocalContext.current
     val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -157,14 +162,28 @@ private fun Library(appState: AppState) {
     // are incremental and unique (KEEP), so a burst of changes costs at most one extra quick pass.
     // Only with full access: with limited access the rest of the library would look deleted.
     LaunchedEffect(access, settings.labelIndexing, settings.faceGrouping) {
-        if (access != MediaAccess.Full || !(settings.labelIndexing || settings.faceGrouping)) return@LaunchedEffect
+        if (access != MediaAccess.Full) return@LaunchedEffect
         container.media.media.filterNotNull().debounce(2_000).collect {
+            // Duplicates, places and text in photos.
+            MediaInfoWorker.enqueue(context)
             if (settings.labelIndexing) LabelIndexWorker.enqueue(context)
             if (settings.faceGrouping) FaceIndexWorker.enqueue(context)
         }
     }
     LaunchedEffect(Unit) {
         if (access == MediaAccess.None) launcher.launch(mediaPermissions())
+    }
+
+    // Opened from a widget: show that photo once the library is read.
+    var opened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openMediaId, access) {
+        if (openMediaId == null || opened || access == MediaAccess.None) return@LaunchedEffect
+        val all = container.media.media.filterNotNull().first()
+        opened = true
+        val item = all.firstOrNull { it.id == openMediaId } ?: return@LaunchedEffect
+        val timeline = container.timeline.filterNotNull().first()
+        if (timeline.any { it.id == item.id }) appState.openViewer(container.timeline, timeline, item)
+        else appState.openViewer(container.media.media, all, item)
     }
 
     if (access == MediaAccess.None) {
@@ -199,6 +218,8 @@ private fun Library(appState: AppState) {
                 Route.Trash -> TrashScreen()
                 Route.Settings -> SettingsScreen()
                 is Route.Person -> PersonScreen(route.personId)
+                Route.Duplicates -> DuplicatesScreen()
+                Route.Places -> PlacesScreen()
             }
         }
 
@@ -220,6 +241,14 @@ private fun Library(appState: AppState) {
         appState.viewer?.let { session ->
             key(session) {
                 ViewerScreen(session, onClosed = { appState.closeViewer() })
+            }
+        }
+        appState.editingVideo?.let { item ->
+            key(item.id) {
+                VideoEditorScreen(item) { savedId ->
+                    appState.editingVideo = null
+                    if (savedId != null) appState.viewerJumpTo = savedId
+                }
             }
         }
         appState.editing?.let { item ->

@@ -25,6 +25,17 @@ import kotlinx.coroutines.flow.stateIn
 
 enum class ThemeMode(val label: String) { System("System default"), Light("Light"), Dark("Dark") }
 
+/** Order of items in an album. */
+enum class AlbumSort(val label: String) {
+    Newest("Newest first"),
+    Oldest("Oldest first"),
+    Name("Name"),
+    Largest("Largest first"),
+}
+
+/** Which kinds of items an album shows. */
+enum class KindFilter(val label: String) { All("All"), Photos("Photos"), Videos("Videos") }
+
 data class Settings(
     val theme: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = false,
@@ -34,6 +45,10 @@ data class Settings(
     val labelIndexing: Boolean = true,
     val faceGrouping: Boolean = true,
     val showMemories: Boolean = true,
+    val albumSort: AlbumSort = AlbumSort.Newest,
+    val albumFilter: KindFilter = KindFilter.All,
+    /** Play a motion photo's moment when it is opened. */
+    val motionAutoplay: Boolean = true,
 )
 
 /** A damaged settings file is replaced with defaults instead of failing every read and write. */
@@ -54,6 +69,9 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         val labelIndexing = booleanPreferencesKey("label_indexing")
         val faceGrouping = booleanPreferencesKey("face_grouping")
         val showMemories = booleanPreferencesKey("show_memories")
+        val albumSort = stringPreferencesKey("album_sort")
+        val albumFilter = stringPreferencesKey("album_filter")
+        val motionAutoplay = booleanPreferencesKey("motion_autoplay")
     }
 
     /** Null until the stored settings are read for the first time. */
@@ -91,6 +109,9 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         labelIndexing = this[Keys.labelIndexing] ?: true,
         faceGrouping = this[Keys.faceGrouping] ?: true,
         showMemories = this[Keys.showMemories] ?: true,
+        albumSort = this[Keys.albumSort]?.let { runCatching { AlbumSort.valueOf(it) }.getOrNull() } ?: AlbumSort.Newest,
+        albumFilter = this[Keys.albumFilter]?.let { runCatching { KindFilter.valueOf(it) }.getOrNull() } ?: KindFilter.All,
+        motionAutoplay = this[Keys.motionAutoplay] ?: true,
     )
 
     /**
@@ -111,6 +132,9 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
     suspend fun setLabelIndexing(on: Boolean) = save { it[Keys.labelIndexing] = on }
     suspend fun setFaceGrouping(on: Boolean) = save { it[Keys.faceGrouping] = on }
     suspend fun setShowMemories(on: Boolean) = save { it[Keys.showMemories] = on }
+    suspend fun setAlbumSort(sort: AlbumSort) = save { it[Keys.albumSort] = sort.name }
+    suspend fun setAlbumFilter(filter: KindFilter) = save { it[Keys.albumFilter] = filter.name }
+    suspend fun setMotionAutoplay(on: Boolean) = save { it[Keys.motionAutoplay] = on }
 
     suspend fun setBucketHidden(bucketId: Long, hidden: Boolean) = save {
         val current = it[Keys.hiddenBuckets].orEmpty()

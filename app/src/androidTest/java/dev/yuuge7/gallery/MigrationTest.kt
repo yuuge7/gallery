@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.yuuge7.gallery.data.search.SearchDatabase
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,14 +21,21 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MigrationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val dbName = "migration-test.db"
 
     @get:Rule
     val helper = MigrationTestHelper(
         instrumentation = instrumentation,
-        file = instrumentation.targetContext.getDatabasePath("migration-test.db"),
+        file = instrumentation.targetContext.getDatabasePath(dbName),
         driver = AndroidSQLiteDriver(),
         databaseClass = SearchDatabase::class,
     )
+
+    /** Each test builds its own old database; the helper doesn't remove the previous test's file. */
+    @Before
+    fun deleteOldDatabase() {
+        instrumentation.targetContext.deleteDatabase(dbName)
+    }
 
     @Test
     fun migrate2To3KeepsNamesAndMovesRejections() {
@@ -59,6 +67,30 @@ class MigrationTest {
             assertEquals(listOf("11|1"), rows(db, "SELECT faceId, personId FROM face_rejections"))
             assertEquals(listOf("100|Dog"), rows(db, "SELECT mediaId, label FROM labels"))
             assertEquals(listOf("100|5"), rows(db, "SELECT mediaId, dateModified FROM face_indexed"))
+        }
+    }
+
+    @Test
+    fun migrate3To4KeepsEverythingAndAddsAlbumTables() {
+        helper.createDatabase(3).use { db ->
+            db.execSQL("INSERT INTO labels (mediaId, label, confidence) VALUES (100, 'Dog', 0.9)")
+            db.execSQL("INSERT INTO people (id, name, hidden, coverFaceId, centroid, faceCount) VALUES (1, 'Anna', 0, NULL, x'00', 1)")
+            db.execSQL("INSERT INTO face_rejections (faceId, personId) VALUES (11, 1)")
+        }
+
+        helper.runMigrationsAndValidate(4, listOf(SearchDatabase.MIGRATION_3_4)).use { db ->
+            assertEquals(listOf("1|Anna"), rows(db, "SELECT id, name FROM people"))
+            assertEquals(listOf("11|1"), rows(db, "SELECT faceId, personId FROM face_rejections"))
+            assertEquals(listOf("100|Dog"), rows(db, "SELECT mediaId, label FROM labels"))
+            // The new tables start empty and work.
+            db.execSQL("INSERT INTO user_albums (name, createdAt) VALUES ('Trip', 1)")
+            db.execSQL("INSERT INTO user_album_items (albumId, mediaId, addedAt) VALUES (1, 100, 2)")
+            db.execSQL("INSERT INTO not_duplicates (a, b) VALUES (1, 2)")
+            db.execSQL(
+                "INSERT INTO media_info (mediaId, dateModified, dhash, sharpness, textScanned) VALUES (100, 5, 42, 1.5, 0)"
+            )
+            assertEquals(listOf("1|Trip|100"), rows(db, "SELECT a.id, a.name, i.mediaId FROM user_albums a JOIN user_album_items i ON i.albumId = a.id"))
+            assertEquals(listOf("100|42|null"), rows(db, "SELECT mediaId, dhash, place FROM media_info"))
         }
     }
 

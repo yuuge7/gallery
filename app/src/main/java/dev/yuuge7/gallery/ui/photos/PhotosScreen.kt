@@ -170,6 +170,15 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
                     },
                     contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
                     leadingCount = leadingCount,
+                    revealId = appState.photosRevealId,
+                    onRevealed = {
+                        // Not in Photos after all (folder hidden meanwhile): nothing to mark.
+                        val id = appState.photosRevealId
+                        if (id != null && list.none { it.id == id }) appState.photosFlashId = null
+                        appState.photosRevealId = null
+                    },
+                    flashId = appState.photosFlashId,
+                    onFlashed = { appState.photosFlashId = null },
                     leading = {
                         if (partialAccess) {
                             item(key = "partial", span = { GridItemSpan(maxLineSpan) }) {

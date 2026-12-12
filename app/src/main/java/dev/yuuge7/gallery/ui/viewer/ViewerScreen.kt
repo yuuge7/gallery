@@ -1,5 +1,13 @@
 package dev.yuuge7.gallery.ui.viewer
 
+import androidx.compose.material.icons.outlined.MotionPhotosPause
+import androidx.compose.material.icons.outlined.MotionPhotosOn
+import androidx.compose.runtime.produceState
+import dev.yuuge7.gallery.data.MotionPhoto
+import java.io.File
+import android.net.Uri
+import dev.yuuge7.gallery.ui.albums.AlbumPickerSheet
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import android.graphics.Color as AndroidColor
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -51,6 +59,7 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Slideshow
@@ -119,6 +128,7 @@ import dev.yuuge7.gallery.data.thumb
 import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.Tab
 import dev.yuuge7.gallery.ui.ViewerMode
 import dev.yuuge7.gallery.ui.ViewerSession
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
@@ -127,6 +137,8 @@ import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -153,8 +165,10 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var slideshow by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    val settings by container.settings.settings.collectAsState()
     var folderPicker by remember { mutableStateOf<Boolean?>(null) } // move?
     var renaming by remember { mutableStateOf(false) }
+    var albumPicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     // Entry / exit animation: grows out of the grid cell, shrinks back into it.
@@ -178,11 +192,20 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
     }
 
-    fun close() {
+    /** [toPhotos]: after "Show in Photos"; [leaving]: an album or another tab goes away under the viewer. */
+    fun close(toPhotos: Boolean = false, leaving: Boolean = false) {
         if (closing) return
         closing = true
         slideshow = false
         scope.launch {
+            if (toPhotos) {
+                // The Photos grid comes up under the viewer and scrolls to the item; shrink into its
+                // cell once it is there. Leaving an album also slides that screen away first.
+                withTimeoutOrNull(1_000) { snapshotFlow { appState.photosRevealId }.first { it == null } }
+                // Grid never got to it (still loading): don't let a late reveal yank the grid later.
+                appState.photosRevealId = null
+                delay(if (leaving) 280 else 32)
+            }
             heroFrom = current?.let { appState.thumbBounds[it.id] }
             progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
             onClosed()
@@ -252,6 +275,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var duration by remember { mutableLongStateOf(0L) }
     var muted by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
+    // A motion photo's moment playing over the still.
+    var motionPlaying by remember { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -259,7 +284,12 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                videoError = true
+                if (motionPlaying) motionPlaying = false else videoError = true
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // A motion photo plays once, then the still is back.
+                if (playbackState == Player.STATE_ENDED && motionPlaying) motionPlaying = false
             }
 
             override fun onRenderedFirstFrame() {
@@ -286,6 +316,31 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             player.clearMediaItems()
         }
     }
+    // ---- Motion photos: the short video stored in the photo's file ----
+    val motionFile by produceState<File?>(null, current?.id, current?.dateModified) {
+        value = null
+        val item = current ?: return@produceState
+        if (!item.isVideo && item.externalUri == null) value = MotionPhoto.video(context, item)
+    }
+    LaunchedEffect(current?.id, motionFile) {
+        motionPlaying = motionFile != null && settings.motionAutoplay && !slideshow
+    }
+    LaunchedEffect(motionPlaying, motionFile) {
+        val file = motionFile
+        if (current?.isVideo == true) return@LaunchedEffect
+        if (!motionPlaying || file == null) {
+            player.stop()
+            player.clearMediaItems()
+            return@LaunchedEffect
+        }
+        firstFrame = false
+        player.setMediaItem(ExoMediaItem.fromUri(Uri.fromFile(file)))
+        player.volume = if (muted) 0f else 1f
+        player.prepare()
+        player.playWhenReady = true
+    }
+    LaunchedEffect(currentZoomed) { if (currentZoomed) motionPlaying = false }
+
     LaunchedEffect(playing) {
         while (playing) {
             position = player.currentPosition
@@ -428,7 +483,11 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         onVDragEnd = onVDragEnd,
                     )
                 } else {
-                    PhotoPage(item, zoom, onTap, onVDrag, onVDragEnd)
+                    PhotoPage(
+                        item, zoom, onTap, onVDrag, onVDragEnd,
+                        motionPlayer = if (isCurrent && motionPlaying) player else null,
+                        motionShown = isCurrent && motionPlaying && firstFrame,
+                    )
                 }
             }
         }
@@ -482,6 +541,15 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                     }
                     Spacer(Modifier.weight(1f))
+                    if (motionFile != null && !current.isVideo) {
+                        IconButton(onClick = { motionPlaying = !motionPlaying }) {
+                            Icon(
+                                if (motionPlaying) Icons.Outlined.MotionPhotosPause else Icons.Outlined.MotionPhotosOn,
+                                if (motionPlaying) "Stop motion" else "Play motion",
+                                tint = Color.White,
+                            )
+                        }
+                    }
                     if (session.mode == ViewerMode.Normal) {
                         IconButton(onClick = { actions.setFavorite(listOf(current), !current.isFavorite) }) {
                             Icon(
@@ -495,6 +563,14 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                 Icon(Icons.Outlined.MoreVert, "More options", tint = Color.White)
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (current.bucketId !in settings.hiddenBuckets) {
+                                    MenuItem("Show in Photos", Icons.Outlined.Photo) {
+                                        menuOpen = false
+                                        val leaving = appState.stack.isNotEmpty() || appState.tab != Tab.Photos
+                                        appState.showInPhotos(current.id)
+                                        close(toPhotos = true, leaving = leaving)
+                                    }
+                                }
                                 MenuItem("Slideshow", Icons.Outlined.Slideshow) {
                                     menuOpen = false
                                     slideshow = true
@@ -504,6 +580,10 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                         menuOpen = false
                                         actions.useAs(current)
                                     }
+                                }
+                                MenuItem("Add to album", Icons.Outlined.PhotoAlbum) {
+                                    menuOpen = false
+                                    albumPicker = true
                                 }
                                 MenuItem("Copy to folder", Icons.Outlined.ContentCopy) {
                                     menuOpen = false
@@ -570,8 +650,13 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         when (session.mode) {
                             ViewerMode.Normal -> {
                                 BottomAction(Icons.Outlined.Share, "Share") { actions.share(listOf(current)) }
-                                if (!current.isVideo) {
-                                    BottomAction(Icons.Outlined.Tune, "Edit") { appState.editing = current }
+                                BottomAction(Icons.Outlined.Tune, "Edit") {
+                                    if (current.isVideo) {
+                                        player.pause()
+                                        appState.editingVideo = current
+                                    } else {
+                                        appState.editing = current
+                                    }
                                 }
                                 BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
                                 BottomAction(Icons.Outlined.Delete, "Delete") { actions.trash(listOf(current)) }
@@ -613,6 +698,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             )
         }
     }
+    if (albumPicker && current != null) {
+        AlbumPickerSheet(listOf(current), onDismiss = { albumPicker = false })
+    }
     if (renaming && current != null) {
         TextInputDialog(
             title = "Rename",
@@ -649,6 +737,9 @@ private fun PhotoPage(
     onTap: () -> Unit,
     onVDrag: (Float) -> Unit,
     onVDragEnd: (Float) -> Unit,
+    /** Set while this photo's motion plays; [motionShown] once its first frame is on screen. */
+    motionPlayer: ExoPlayer? = null,
+    motionShown: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -703,9 +794,31 @@ private fun PhotoPage(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            if (motionPlayer != null) MotionView(motionPlayer, Modifier.fillMaxSize().graphicsLayer { alpha = if (motionShown) 1f else 0f })
         }
         if (failed) ErrorBadge("Can't show this photo", Modifier.align(Alignment.Center))
     }
+}
+
+/** The video of a motion photo, drawn over the still; it never takes touches (the page's gestures do). */
+@OptIn(UnstableApi::class)
+@Composable
+private fun MotionView(player: ExoPlayer, modifier: Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                isClickable = false
+                isFocusable = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                this.player = player
+            }
+        },
+        update = { it.player = player },
+        onRelease = { it.player = null },
+        modifier = modifier,
+    )
 }
 
 /** Centered message over a photo or video that can't be shown. */

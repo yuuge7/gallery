@@ -19,6 +19,11 @@ import dev.yuuge7.gallery.data.faces.FaceIndexedEntity
 import dev.yuuge7.gallery.data.faces.FaceMetaEntity
 import dev.yuuge7.gallery.data.faces.FaceRejectionEntity
 import dev.yuuge7.gallery.data.faces.PersonEntity
+import dev.yuuge7.gallery.data.library.LibraryDao
+import dev.yuuge7.gallery.data.library.MediaInfoEntity
+import dev.yuuge7.gallery.data.library.NotDuplicateEntity
+import dev.yuuge7.gallery.data.library.UserAlbumEntity
+import dev.yuuge7.gallery.data.library.UserAlbumItemEntity
 import kotlinx.coroutines.flow.Flow
 
 /** One ML Kit label assigned to one image. */
@@ -93,6 +98,10 @@ abstract class LabelDao {
         FaceIndexedEntity::class,
         FaceRejectionEntity::class,
         FaceMetaEntity::class,
+        MediaInfoEntity::class,
+        UserAlbumEntity::class,
+        UserAlbumItemEntity::class,
+        NotDuplicateEntity::class,
     ],
     // Mostly derived data (re-indexable), but people's names, hidden flags and "not this person"
     // answers are the user's: migrate when possible, rebuild only when no migration exists.
@@ -103,10 +112,11 @@ abstract class LabelDao {
 abstract class SearchDatabase : RoomDatabase() {
     abstract fun labelDao(): LabelDao
     abstract fun faceDao(): FaceDao
+    abstract fun libraryDao(): LibraryDao
 
     companion object {
         /** Bump with a new migration in [MIGRATIONS] (SearchDatabaseTest checks there is one). */
-        const val VERSION = 3
+        const val VERSION = 4
 
         /**
          * Version 1 predates exported schemas and held only re-indexable data: it may be rebuilt.
@@ -133,7 +143,35 @@ abstract class SearchDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Duplicates, places and text in photos (media_info, re-readable), plus the user's own
+         * albums and "not duplicates" answers, which are theirs and must survive later versions.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media_info` (`mediaId` INTEGER NOT NULL, `dateModified` INTEGER NOT NULL, " +
+                        "`dhash` INTEGER NOT NULL, `sharpness` REAL NOT NULL, `tiny` BLOB, `latitude` REAL, `longitude` REAL, `place` TEXT, " +
+                        "`text` TEXT, `textScanned` INTEGER NOT NULL, PRIMARY KEY(`mediaId`))"
+                )
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `user_albums` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `user_album_items` (`albumId` INTEGER NOT NULL, `mediaId` INTEGER NOT NULL, " +
+                        "`addedAt` INTEGER NOT NULL, PRIMARY KEY(`albumId`, `mediaId`))"
+                )
+                connection.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_user_album_items_mediaId` ON `user_album_items` (`mediaId`)"
+                )
+                connection.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `not_duplicates` (`a` INTEGER NOT NULL, `b` INTEGER NOT NULL, PRIMARY KEY(`a`, `b`))"
+                )
+            }
+        }
+
         /** Every migration, oldest first. */
-        val MIGRATIONS = arrayOf(MIGRATION_2_3)
+        val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
     }
 }

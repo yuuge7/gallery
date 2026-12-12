@@ -1,0 +1,346 @@
+package dev.yuuge7.gallery.ui.editor
+
+import android.content.ContentUris
+import android.graphics.Color as AndroidColor
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.formatDuration
+import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
+import kotlin.coroutines.resume
+
+/** Shortest clip the editor makes. */
+private const val MIN_CLIP_MS = 500L
+
+/**
+ * Trim a video and/or remove its sound. Always saves a new file next to the original; the
+ * original is never changed.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun VideoEditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
+    val context = LocalContext.current
+    val container = LocalAppContainer.current
+    val actions = LocalMediaActions.current
+    val scope = rememberCoroutineScope()
+
+    val player = remember {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(ExoMediaItem.fromUri(item.uri))
+            prepare()
+        }
+    }
+    var duration by remember { mutableLongStateOf(item.durationMs.coerceAtLeast(0)) }
+    var start by remember { mutableFloatStateOf(0f) }
+    var end by remember { mutableFloatStateOf(1f) }
+    var mute by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var progress by remember { mutableStateOf<Float?>(null) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var transformer by remember { mutableStateOf<Transformer?>(null) }
+    var saveJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+            transformer?.cancel()
+        }
+    }
+    val startMs = (start * duration).toLong()
+    val endMs = (end * duration).toLong()
+    val changed = start > 0.001f || end < 0.999f || mute
+
+    // Preview loops inside the chosen range.
+    LaunchedEffect(playing, startMs, endMs) {
+        while (true) {
+            position = player.currentPosition
+            if (playing && (position >= endMs || position < startMs - 250)) {
+                player.seekTo(startMs)
+            }
+            delay(50)
+        }
+    }
+    LaunchedEffect(mute) { player.volume = if (mute) 0f else 1f }
+
+    fun close() {
+        if (progress != null) return
+        if (changed) confirmDiscard = true else onClose(null)
+    }
+    BackHandler { close() }
+
+    fun save() {
+        player.pause()
+        val out = File(context.cacheDir, "video-edit-${System.nanoTime()}.mp4")
+        progress = 0f
+        saveJob = scope.launch {
+            val uri = try {
+                val error = export(context, item, startMs, endMs, mute, out, onStart = { transformer = it }) { p -> progress = p }
+                transformer = null
+                if (error != null) {
+                    progress = null
+                    failed = error
+                    return@launch
+                }
+                container.media.saveEditedVideo(item, out)
+            } finally {
+                out.delete()
+            }
+            progress = null
+            if (uri == null) {
+                failed = "Couldn't save the video"
+                return@launch
+            }
+            actions.message("Saved as a copy")
+            onClose(ContentUris.parseId(uri))
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { close() }) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
+            Text("Edit video", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Button(onClick = { save() }, enabled = changed && progress == null && endMs - startMs >= MIN_CLIP_MS) {
+                Text("Save copy")
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(AndroidColor.BLACK)
+                        this.player = player
+                    }
+                },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    if (player.isPlaying) player.pause() else {
+                        if (player.currentPosition !in startMs until endMs) player.seekTo(startMs)
+                        player.play()
+                    }
+                }) {
+                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+                }
+                Text(
+                    "${formatDuration(startMs)} – ${formatDuration(endMs)}  ·  ${formatDuration(endMs - startMs)}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            RangeSlider(
+                value = start..end,
+                onValueChange = { r ->
+                    val minFraction = if (duration > 0) MIN_CLIP_MS.toFloat() / duration else 0f
+                    if (r.endInclusive - r.start >= minFraction) {
+                        if (r.start != start) player.seekTo((r.start * duration).toLong())
+                        else if (r.endInclusive != end) player.seekTo((r.endInclusive * duration).toLong())
+                        start = r.start
+                        end = r.endInclusive
+                    }
+                },
+                enabled = duration > 0 && progress == null,
+                // The handles sit near the screen edges, where a swipe would otherwise go back.
+                modifier = Modifier.systemGestureExclusion(),
+            )
+            Text("Drag the ends to trim", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = mute,
+                    onClick = { mute = !mute },
+                    label = { Text(if (mute) "Sound removed" else "Remove sound") },
+                    leadingIcon = {
+                        Icon(if (mute) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, null)
+                    },
+                )
+            }
+        }
+    }
+
+    progress?.let { p ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Saving video") },
+            text = {
+                Column {
+                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text("${(p * 100).toInt()}%")
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = {
+                    // Cancelling the save stops the export too (see export's cancellation).
+                    saveJob?.cancel()
+                    saveJob = null
+                    transformer = null
+                    progress = null
+                }) { Text("Cancel") }
+            },
+        )
+    }
+    failed?.let { text ->
+        AlertDialog(
+            onDismissRequest = { failed = null },
+            title = { Text("Can't save") },
+            text = { Text(text) },
+            confirmButton = { TextButton(onClick = { failed = null }) { Text("OK") } },
+        )
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose(null) }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+        )
+    }
+}
+
+/**
+ * Exports [item] trimmed to [startMs]..[endMs], without sound when [mute], into [out]. Returns null
+ * on success, else a message. Must run on the main thread (Transformer's own looper).
+ */
+@OptIn(UnstableApi::class)
+private suspend fun export(
+    context: android.content.Context,
+    item: MediaItem,
+    startMs: Long,
+    endMs: Long,
+    mute: Boolean,
+    out: File,
+    onStart: (Transformer) -> Unit,
+    onProgress: (Float) -> Unit,
+): String? {
+    val media = ExoMediaItem.Builder()
+        .setUri(item.uri)
+        .setClippingConfiguration(
+            ExoMediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).setEndPositionMs(endMs).build()
+        )
+        .build()
+    val edited = EditedMediaItem.Builder(media).setRemoveAudio(mute).build()
+    var done = false
+    val scope = kotlinx.coroutines.MainScope()
+    return try {
+        suspendCancellableCoroutine { cont ->
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        done = true
+                        if (cont.isActive) cont.resume(null)
+                    }
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        done = true
+                        if (cont.isActive) cont.resume("This video couldn't be converted (${exportException.errorCodeName}).")
+                    }
+                })
+                .build()
+            onStart(transformer)
+            cont.invokeOnCancellation { transformer.cancel() }
+            transformer.start(edited, out.absolutePath)
+            scope.launch {
+                val holder = ProgressHolder()
+                while (!done) {
+                    if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress / 100f)
+                    delay(200)
+                }
+            }
+        }
+    } finally {
+        scope.cancel()
+    }
+}

@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery
 
+import dev.yuuge7.gallery.widget.PhotoWidgets
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,12 +24,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setGalleryContent(external = null)
+        // A tap on a photo widget opens that photo (only on a fresh start, not after a rotation).
+        val open = if (savedInstanceState == null) intent?.getLongExtra(PhotoWidgets.EXTRA_OPEN_MEDIA, -1L)?.takeIf { it > 0 } else null
+        setGalleryContent(external = null, openMediaId = open)
     }
 }
 
 /** Shared by both activities: theme, system bars and the app's root UI. */
-internal fun ComponentActivity.setGalleryContent(external: MediaItem?) {
+internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openMediaId: Long? = null) {
     val container = (application as GalleryApp).container
     setContent {
         // Draw nothing until the saved settings are read, so the theme and hidden folders
@@ -52,7 +55,7 @@ internal fun ComponentActivity.setGalleryContent(external: MediaItem?) {
         }
         GalleryTheme(settings.theme, settings.dynamicColor) {
             CompositionLocalProvider(LocalAppContainer provides container) {
-                GalleryRoot(external, onExternalClose = { finish() })
+                GalleryRoot(external, onExternalClose = { finish() }, openMediaId = openMediaId)
             }
         }
     }

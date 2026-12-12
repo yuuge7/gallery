@@ -95,6 +95,10 @@ sealed interface MediaSource {
     data object Screenshots : MediaSource { override val title = "Screenshots" }
     data object RecentlyAdded : MediaSource { override val title = "Recently added" }
     data object Trash : MediaSource { override val title = "Trash" }
+    /** An album the user made (see Library). */
+    data class UserAlbum(val albumId: Long, override val title: String) : MediaSource
+    /** Photos taken in or near one town. */
+    data class Place(val name: String) : MediaSource { override val title get() = name.substringBefore(", ") }
 }
 
 fun List<MediaItem>.toAlbums(): List<Album> =
@@ -123,4 +127,19 @@ fun formatSize(bytes: Long): String = when {
     bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
     bytes >= 1L shl 10 -> "%.0f KB".format(bytes / (1L shl 10).toDouble())
     else -> "$bytes B"
+}
+
+/** [this] filtered to [filter] and ordered by [sort]. */
+fun List<MediaItem>.sortedFor(sort: AlbumSort, filter: KindFilter): List<MediaItem> {
+    val kept = when (filter) {
+        KindFilter.All -> this
+        KindFilter.Photos -> filter { !it.isVideo }
+        KindFilter.Videos -> filter { it.isVideo }
+    }
+    return when (sort) {
+        AlbumSort.Newest -> kept // the library is newest first already
+        AlbumSort.Oldest -> kept.sortedWith(compareBy<MediaItem> { it.dateTaken }.thenBy { it.id })
+        AlbumSort.Name -> kept.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
+        AlbumSort.Largest -> kept.sortedWith(compareByDescending<MediaItem> { it.size }.thenByDescending { it.dateTaken })
+    }
 }

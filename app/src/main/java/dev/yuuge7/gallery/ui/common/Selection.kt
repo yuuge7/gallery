@@ -37,6 +37,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.albums.AlbumPickerSheet
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import kotlinx.coroutines.launch
 
 @Composable
 fun SelectionTopBar(count: Int, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
@@ -80,12 +84,16 @@ fun SelectionBottomBar(actions: List<BarAction>) {
     }
 }
 
-/** Share / Favorite / Add to folder / Zip / Delete for a selection in any library grid. */
+/**
+ * Share / Favorite / Add to album / Add to folder / Zip / Delete for a selection in any library grid.
+ * Inside a user album ([userAlbumId]), "Album" becomes "Remove" (from that album only).
+ */
 @Composable
-fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
+fun LibrarySelectionBar(selected: List<MediaItem>, userAlbumId: Long? = null, onDone: () -> Unit) {
     val actions = LocalMediaActions.current
     val container = LocalAppContainer.current
     var picker by remember { mutableStateOf(false) }
+    var albumPicker by remember { mutableStateOf(false) }
     val allFavorite = selected.isNotEmpty() && selected.all { it.isFavorite }
     SelectionBottomBar(
         listOf(
@@ -93,11 +101,26 @@ fun LibrarySelectionBar(selected: List<MediaItem>, onDone: () -> Unit) {
             BarAction(if (allFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder, if (allFavorite) "Unfavorite" else "Favorite") {
                 actions.setFavorite(selected, !allFavorite, onDone)
             },
-            BarAction(Icons.Outlined.AddToPhotos, "Add to") { picker = true },
+            if (userAlbumId != null) {
+                BarAction(Icons.Outlined.RemoveCircleOutline, "Remove") {
+                    val n = selected.size
+                    container.appScope.launch {
+                        container.library.removeFrom(userAlbumId, selected)
+                        actions.message(if (n == 1) "Removed from album" else "$n items removed from album")
+                    }
+                    onDone()
+                }
+            } else {
+                BarAction(Icons.Outlined.PhotoAlbum, "Album") { albumPicker = true }
+            },
+            BarAction(Icons.Outlined.AddToPhotos, "Folder") { picker = true },
             BarAction(Icons.Outlined.FolderZip, "Zip") { actions.archive(selected, onDone) },
             BarAction(Icons.Outlined.Delete, "Delete") { actions.trash(selected, onDone) },
         )
     )
+    if (albumPicker) {
+        AlbumPickerSheet(selected, onDismiss = { albumPicker = false }, onDone = onDone)
+    }
     if (picker) {
         val albums by container.media.albums.collectAsState()
         // The folder everything selected is already in: copying there only makes duplicates, and
