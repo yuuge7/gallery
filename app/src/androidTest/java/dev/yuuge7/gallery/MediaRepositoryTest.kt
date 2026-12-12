@@ -238,6 +238,56 @@ class MediaRepositoryTest {
     }
 
     @Test
+    fun fileOpWorkerDoesNotCopyTwiceAfterDyingBetweenCopyAndRecord() = runBlocking {
+        val a = photo(name = "$tag-a.jpg")
+        val b = photo(name = "$tag-b.jpg")
+        val c = photo(name = "$tag-c.jpg")
+        repo.refresh()
+        withTimeout(20_000) { repo.media.first { list -> list != null && listOf(a, b, c).all { p -> list.any { it.id == p.id } } } }
+        val target = "Pictures/$tag-copy/"
+
+        // Killed after a's copy was published but before it was written down as done...
+        var aCopy: Uri? = null
+        assertEquals(1, repo.copyTo(listOf(a), target, onStarted = { _, uri -> aCopy = uri }))
+        // ...and a run killed while b's copy was still being written (a pending row).
+        val bPartial = resolver.insert(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            ContentValues().apply {
+                put(MediaColumns.DISPLAY_NAME, "$tag-b.jpg")
+                put(MediaColumns.MIME_TYPE, "image/jpeg")
+                put(MediaColumns.RELATIVE_PATH, target)
+                put(MediaColumns.IS_PENDING, 1)
+            },
+        )!!
+        val ids = File(context.cacheDir, "$tag-ids.txt").apply { writeText("${a.id}\n${b.id}\n${c.id}") }
+        val done = FileOpWorker.doneFile(ids).apply {
+            writeText(FileOpWorker.DoneLog.start(a.id, aCopy.toString()) + FileOpWorker.DoneLog.start(b.id, bPartial.toString()))
+        }
+        val worker = TestListenableWorkerBuilder<FileOpWorker>(context.applicationContext)
+            .setInputData(
+                workDataOf(
+                    FileOpWorker.KEY_TARGET to target,
+                    FileOpWorker.KEY_MOVE to false,
+                    FileOpWorker.KEY_IDS to ids.path,
+                )
+            )
+            .build()
+        val result = worker.doWork()
+        try {
+            assertTrue("$result ${result.outputData}", result is ListenableWorker.Result.Success)
+            assertEquals(3, result.outputData.getInt(FileOpWorker.KEY_OK, -1))
+            val copies = query("${MediaColumns.RELATIVE_PATH} = ?", arrayOf(target))
+            // No "a (1).jpg" (copied twice) and no "b (1).jpg" (the partial row left behind).
+            assertEquals(setOf("$tag-a.jpg", "$tag-b.jpg", "$tag-c.jpg"), copies.map { it.displayName }.toSet())
+            assertEquals(3, copies.size)
+        } finally {
+            ids.delete()
+            done.delete()
+            runCatching { resolver.delete(bPartial, null, null) }
+        }
+    }
+
+    @Test
     fun otherAppsMayOpenContentLinksButNotFilePaths() {
         val source = photo()
         val viewed = externalItem(context, Intent(Intent.ACTION_VIEW, source.uri))

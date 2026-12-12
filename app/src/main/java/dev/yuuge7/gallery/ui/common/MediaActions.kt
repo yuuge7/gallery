@@ -414,7 +414,11 @@ class MediaActions internal constructor(
             WorkInfo.State.FAILED -> snackbar.showSnackbar(
                 info.outputData.getString(FileOpWorker.KEY_ERROR) ?: "Couldn't $verb to ${folderName(relativePath)}"
             )
-            else -> snackbar.showSnackbar(if (move) "Move stopped" else "Copy stopped")
+            // Cancelled. A run that never started copied nothing; otherwise the worker says how far it got.
+            else -> {
+                val ok = if (info.runAttemptCount == 0) 0 else FileOpWorker.awaitStopped(id)
+                snackbar.showSnackbar(FileOpWorker.stoppedMessage(move, ok, total))
+            }
         }
     }
 

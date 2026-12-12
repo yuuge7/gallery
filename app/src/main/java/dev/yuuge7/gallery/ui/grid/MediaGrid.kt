@@ -156,6 +156,9 @@ fun MediaGrid(
     val currentOnZoom by rememberUpdatedState(onZoom)
     val haptics = LocalHapticFeedback.current
     var autoScroll by remember { mutableFloatStateOf(0f) }
+    // Extends a drag selection to what is under the finger now; set while one runs, so cells that
+    // auto-scroll moves under a finger held still get selected too.
+    val extendDrag = remember { arrayOfNulls<() -> Unit>(1) }
     // True while a long-press drag selection runs; its finger-up must not also click the cell.
     val dragSelecting = remember { booleanArrayOf(false) }
     // The grid's own scrolling sees moves before the outer drag detector, so it is paused meanwhile.
@@ -174,6 +177,7 @@ fun MediaGrid(
         if (autoScroll == 0f) return@LaunchedEffect
         while (isActive) {
             state.scrollBy(autoScroll)
+            extendDrag[0]?.invoke()
             delay(16)
         }
     }
@@ -257,47 +261,71 @@ fun MediaGrid(
                     var last = -1
                     var base = emptySet<Long>()
                     var adding = true
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { offset ->
-                            val idx = mediaIndexAt(offset) ?: return@detectDragGesturesAfterLongPress
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            dragSelecting[0] = true
-                            scrollPaused = true
-                            anchor = idx
+                    var finger = Offset.Zero
+                    fun extend() {
+                        if (anchor < 0) return
+                        // Past the last (or before the first) cell on screen, e.g. over the bottom
+                        // bar while auto-scrolling: the nearest cell on screen.
+                        val idx = mediaIndexAt(finger) ?: run {
+                            val visible = state.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+                            val id = when {
+                                finger.y > size.height - edge -> visible.lastOrNull()
+                                finger.y < edge -> visible.firstOrNull()
+                                else -> null
+                            } ?: return
+                            timeline.mediaIndexOf(id).takeIf { it >= 0 }
+                        } ?: return
+                        if (idx != last) {
                             last = idx
-                            base = currentSelection
-                            adding = timeline.items[idx].id !in base
-                            currentOnChange(if (adding) base + timeline.items[idx].id else base - timeline.items[idx].id)
-                        },
-                        onDragEnd = {
-                            dragSelecting[0] = false
-                            scrollPaused = false
-                            anchor = -1
-                            autoScroll = 0f
-                        },
-                        onDragCancel = {
-                            dragSelecting[0] = false
-                            scrollPaused = false
-                            anchor = -1
-                            autoScroll = 0f
-                        },
-                        onDrag = { change, _ ->
-                            if (anchor < 0) return@detectDragGesturesAfterLongPress
-                            val idx = mediaIndexAt(change.position)
-                            if (idx != null && idx != last) {
+                            val ids = rangeIds(anchor, idx)
+                            currentOnChange(if (adding) base + ids else base - ids)
+                        }
+                    }
+                    try {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                val idx = mediaIndexAt(offset) ?: return@detectDragGesturesAfterLongPress
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                dragSelecting[0] = true
+                                scrollPaused = true
+                                anchor = idx
                                 last = idx
-                                val ids = rangeIds(anchor, idx)
-                                currentOnChange(if (adding) base + ids else base - ids)
-                            }
-                            val y = change.position.y
-                            val h = size.height
-                            autoScroll = when {
-                                y > h - edge -> ((y - (h - edge)) / edge) * 24f
-                                y < edge -> -((edge - y) / edge) * 24f
-                                else -> 0f
-                            }
-                        },
-                    )
+                                base = currentSelection
+                                adding = timeline.items[idx].id !in base
+                                currentOnChange(if (adding) base + timeline.items[idx].id else base - timeline.items[idx].id)
+                                extendDrag[0] = ::extend
+                            },
+                            onDragEnd = {
+                                extendDrag[0] = null
+                                dragSelecting[0] = false
+                                scrollPaused = false
+                                anchor = -1
+                                autoScroll = 0f
+                            },
+                            onDragCancel = {
+                                extendDrag[0] = null
+                                dragSelecting[0] = false
+                                scrollPaused = false
+                                anchor = -1
+                                autoScroll = 0f
+                            },
+                            onDrag = { change, _ ->
+                                if (anchor < 0) return@detectDragGesturesAfterLongPress
+                                finger = change.position
+                                extend()
+                                val y = change.position.y
+                                val h = size.height
+                                autoScroll = when {
+                                    y > h - edge -> ((y - (h - edge)) / edge) * 24f
+                                    y < edge -> -((edge - y) / edge) * 24f
+                                    else -> 0f
+                                }
+                            },
+                        )
+                    } finally {
+                        // Restarted for a new list mid-drag: this drag's range no longer applies.
+                        extendDrag[0] = null
+                    }
                 },
         ) {
             leading()

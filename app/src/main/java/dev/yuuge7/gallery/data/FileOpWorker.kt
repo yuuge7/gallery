@@ -4,10 +4,13 @@ import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContentUris
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -23,8 +26,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 
@@ -33,7 +40,8 @@ import java.util.UUID
  * thousands of videos take minutes and must not stop half way when the user leaves the app.
  *
  * Each finished item is written down, so a run the system stopped and starts again carries on
- * where it was instead of copying everything twice.
+ * where it was instead of copying everything twice. A copy's new row is written down too before its
+ * bytes are, so an item whose copy finished just before the process died is not copied again.
  */
 class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -43,23 +51,28 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val idsFile = inputData.getString(KEY_IDS)?.let(::File) ?: return Result.failure()
         val doneFile = doneFile(idsFile)
         var keepFiles = false
+        val folder = target.trimEnd('/').substringAfterLast('/')
+        var ok = 0
+        var total = 0
         try {
             if (!idsFile.isFile) return Result.failure(workDataOf(KEY_ERROR to "Interrupted. Please try again."))
             val ids = withContext(Dispatchers.IO) { idsFile.readLines() }.mapNotNull { it.trim().toLongOrNull() }
-            val earlier = withContext(Dispatchers.IO) { if (doneFile.isFile) DoneLog.decode(doneFile.readText()) else emptyList() }
+            val log = withContext(Dispatchers.IO) { if (doneFile.isFile) doneFile.readText() else "" }
+            val earlier = DoneLog.decode(log)
             val finished = earlier.mapTo(HashSet()) { it.id }
-            var ok = earlier.count { it.ok }
+            ok = earlier.count { it.ok }
             var newId = earlier.firstNotNullOfOrNull { it.newId }
             val container = (applicationContext as GalleryApp).container
             val byId = container.media.media.filterNotNull().first().associateBy { it.id }
-            val todo = ids.filter { it !in finished }.mapNotNull(byId::get)
-            val total = ids.size
+            total = ids.size
             var done = finished.size
             var lastReport = 0L
-            val folder = target.trimEnd('/').substringAfterLast('/')
 
-            suspend fun record(item: MediaItem, success: Boolean, created: Long?) {
-                withContext(Dispatchers.IO) { doneFile.appendText(DoneLog.line(item.id, success, created)) }
+            // Written down at once, without suspending first: a copy that finished must be counted
+            // even when the work is being cancelled right now.
+            suspend fun record(id: Long, success: Boolean, created: Long?) {
+                doneFile.appendText(DoneLog.line(id, success, created))
+                finished += id
                 done++
                 if (success) ok++
                 if (newId == null) newId = created
@@ -71,19 +84,35 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 }
             }
 
+            // Copies started in an earlier run that never got to the done list: a finished one counts,
+            // a partial one was removed and the item is copied again below.
+            for ((id, copy) in DoneLog.interrupted(log)) {
+                val uri = copy.toUri()
+                if (container.media.settleInterruptedCopy(uri, byId[id], move)) {
+                    withContext(Dispatchers.IO) { record(id, true, if (move) runCatching { ContentUris.parseId(uri) }.getOrNull() else null) }
+                }
+            }
+
+            val todo = ids.filter { it !in finished }.mapNotNull(byId::get)
             if (todo.isNotEmpty()) {
                 startForeground(move, folder, done, total)
+                val started = { item: MediaItem, copy: Uri -> doneFile.appendText(DoneLog.start(item.id, copy.toString())) }
                 if (move) {
-                    container.media.moveTo(todo, target) { item, moved, created -> record(item, moved, created) }
+                    container.media.moveTo(todo, target, started) { item, moved, created -> record(item.id, moved, created) }
                 } else {
-                    container.media.copyTo(todo, target) { item, copied -> record(item, copied, null) }
+                    container.media.copyTo(todo, target, started) { item, copied -> record(item.id, copied, null) }
                 }
             }
             notifyDone(move, folder, ok, total)
             return Result.success(workDataOf(KEY_OK to ok, KEY_COUNT to total, KEY_NEW_ID to (newId ?: -1L)))
         } catch (e: CancellationException) {
             // Stopped by the system: WorkManager runs it again and the done list says where to go on.
-            if (isStopped && !cancelledByUser()) keepFiles = true
+            if (isStopped && !cancelledByUser()) {
+                keepFiles = true
+            } else {
+                stopped.update { it + (id to ok) }
+                notifyStopped(move, folder, ok, total)
+            }
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "File operation failed", e)
@@ -133,6 +162,18 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         NotificationManagerCompat.from(applicationContext).notify(doneId, notification)
     }
 
+    private fun notifyStopped(move: Boolean, folder: String, ok: Int, total: Int) {
+        if (appVisible() || !ArchiveWorker.canNotify(applicationContext)) return
+        val notification = NotificationCompat.Builder(applicationContext, ensureChannel(applicationContext))
+            .setSmallIcon(R.drawable.ic_stat_folder)
+            .setContentTitle(stoppedMessage(move, ok, total))
+            .setContentText(folder)
+            .setAutoCancel(true)
+            .build()
+        @Suppress("MissingPermission") // checked by canNotify
+        NotificationManagerCompat.from(applicationContext).notify(doneId, notification)
+    }
+
     private fun appVisible(): Boolean {
         val info = ActivityManager.RunningAppProcessInfo()
         ActivityManager.getMyMemoryState(info)
@@ -146,9 +187,28 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     /** One finished item of a run: whether it worked, and the new item a move created (Download/). */
     data class Done(val id: Long, val ok: Boolean, val newId: Long?)
 
-    /** The finished items of a run, one "id ok newId" line each. */
+    /**
+     * The finished items of a run, one "id ok newId" line each, and a "start id uri" line for each
+     * copy made, written before its bytes are.
+     */
     object DoneLog {
         fun line(id: Long, ok: Boolean, newId: Long?) = "$id ${if (ok) 1 else 0} ${newId ?: -1}\n"
+
+        fun start(id: Long, copy: String) = "$START$id $copy\n"
+
+        /** Copies started but never finished or failed: item id to the new row's uri. */
+        fun interrupted(text: String): Map<Long, String> {
+            val started = LinkedHashMap<Long, String>()
+            text.lineSequence().filter { it.startsWith(START) }.forEach { line ->
+                val parts = line.removePrefix(START).trim().split(' ')
+                val id = parts.getOrNull(0)?.toLongOrNull() ?: return@forEach
+                parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { started[id] = it }
+            }
+            decode(text).forEach { started.remove(it.id) }
+            return started
+        }
+
+        private const val START = "start "
 
         fun decode(text: String): List<Done> = text.lineSequence().mapNotNull { line ->
             val parts = line.trim().split(' ')
@@ -176,6 +236,31 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         private const val NOTIFICATION_BASE = 7400
 
         fun doneFile(idsFile: File) = File(idsFile.path + ".done")
+
+        /** How many items each run the user cancelled had copied or moved, until the app asks. */
+        private val stopped = MutableStateFlow<Map<UUID, Int>>(emptyMap())
+
+        /**
+         * How many items the cancelled run [id] got done: the worker says so once it has really
+         * stopped (an item being copied when Cancel was pressed still finishes). Null when unknown.
+         */
+        suspend fun awaitStopped(id: UUID): Int? {
+            val count = withTimeoutOrNull(3_000) { stopped.map { it[id] }.filterNotNull().first() }
+            stopped.update { it - id }
+            return count
+        }
+
+        /** "Copy stopped. 100 of 300 items copied" */
+        fun stoppedMessage(move: Boolean, ok: Int?, total: Int): String {
+            val head = if (move) "Move stopped" else "Copy stopped"
+            val past = if (move) "moved" else "copied"
+            return when {
+                ok == null -> head
+                ok == 0 -> "$head. Nothing was $past"
+                total == 1 -> "$head. 1 item $past"
+                else -> "$head. $ok of $total items $past"
+            }
+        }
 
         fun enqueue(context: Context, items: List<MediaItem>, relativePath: String, move: Boolean): UUID {
             // Work input is capped at 10 KB; a selection can be thousands of ids.

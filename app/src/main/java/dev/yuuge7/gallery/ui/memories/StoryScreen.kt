@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,12 +51,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.Memory
 import java.time.Instant
 import java.time.ZoneId
@@ -64,14 +67,16 @@ import java.time.format.DateTimeFormatter
 private const val SLIDE_MS = 5000
 
 /**
- * Full-screen memory reel: auto-advances, tap sides to skip, hold to pause, swipe down to close.
+ * Full-screen memory reel: auto-advances, tap sides to skip, hold to pause, swipe down to close,
+ * swipe up (or the open button) to see the photo in the viewer. The reel waits under the viewer
+ * while [held] and goes on from the same photo when it closes.
  *
  * Slide timing runs on raw frame times, not on Compose animations: those finish instantly when
  * the system animation scale is 0 (battery saver, "Remove animations", developer options), which
  * used to flash through the whole reel in a blink. A slide's clock starts once its photo is shown.
  */
 @Composable
-fun StoryScreen(memory: Memory, onClose: () -> Unit) {
+fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     var index by remember { mutableIntStateOf(0) }
     // Bumped on every slide change (including restarting the current one).
@@ -81,6 +86,8 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
     var progress by remember { mutableFloatStateOf(0f) }
     // Index of the last slide whose photo finished loading (or failed to).
     var loaded by remember { mutableIntStateOf(-1) }
+    // Bottom of the title and buttons: taps there belong to the buttons, not to skipping slides.
+    var headerBottom by remember { mutableFloatStateOf(0f) }
 
     BackHandler(onBack = onClose)
 
@@ -97,8 +104,8 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
     }
 
     val ready = loaded == index
-    LaunchedEffect(slide, paused, ready) {
-        if (paused || !ready) return@LaunchedEffect
+    LaunchedEffect(slide, paused, ready, held) {
+        if (paused || held || !ready) return@LaunchedEffect
         val from = progress
         var start = -1L
         while (progress < 1f) {
@@ -121,17 +128,30 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
                 scaleY = s
             }
             .pointerInput(Unit) {
+                var up = 0f
                 detectVerticalDragGestures(
-                    onDragEnd = { if (dragY > 200f) onClose() else dragY = 0f },
+                    onDragStart = { up = 0f },
+                    onDragEnd = {
+                        when {
+                            dragY > 200f -> onClose()
+                            up < -200f -> {
+                                dragY = 0f
+                                onOpen(memory.items[index])
+                            }
+                            else -> dragY = 0f
+                        }
+                    },
                     onDragCancel = { dragY = 0f },
                 ) { change, amount ->
                     change.consume()
+                    up = (up + amount).coerceAtMost(0f)
                     dragY = (dragY + amount).coerceAtLeast(0f)
                 }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if (down.position.y < headerBottom) return@awaitEachGesture
                     paused = true
                     val up = waitForUpOrCancellation()
                     paused = false
@@ -203,6 +223,7 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { headerBottom = it.size.height.toFloat() }
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -238,6 +259,9 @@ fun StoryScreen(memory: Memory, onClose: () -> Unit) {
                         color = Color.White.copy(alpha = 0.8f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                }
+                IconButton(onClick = { onOpen(memory.items[index]) }) {
+                    Icon(Icons.Filled.OpenInFull, "Open photo", tint = Color.White)
                 }
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
             }

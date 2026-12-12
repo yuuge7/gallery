@@ -202,14 +202,24 @@ private fun Library(appState: AppState) {
             }
         }
 
+        // The reel sits under the viewer: a photo opened from it comes back to the reel on close.
+        appState.story?.let { memory ->
+            key(memory.key) {
+                StoryScreen(
+                    memory,
+                    held = appState.viewer != null,
+                    onOpen = { item ->
+                        val list = container.timeline.value?.takeIf { all -> all.any { it.id == item.id } }
+                        if (list != null) appState.openViewer(container.timeline, list, item)
+                        else appState.openViewer(flowOf(memory.items), memory.items, item)
+                    },
+                    onClose = { appState.story = null },
+                )
+            }
+        }
         appState.viewer?.let { session ->
             key(session) {
                 ViewerScreen(session, onClosed = { appState.closeViewer() })
-            }
-        }
-        appState.story?.let { memory ->
-            key(memory.key) {
-                StoryScreen(memory) { appState.story = null }
             }
         }
         appState.editing?.let { item ->

@@ -181,6 +181,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                 val iExpires = c.getColumnIndexOrThrow(MediaColumns.DATE_EXPIRES)
                 val iOwner = c.getColumnIndexOrThrow(MediaColumns.OWNER_PACKAGE_NAME)
                 val self = context.packageName
+                val zone = ZoneId.systemDefault()
+                val now = System.currentTimeMillis()
                 while (c.moveToNext()) {
                     val id = c.getLong(iId)
                     val mime = c.getString(iMime).orEmpty()
@@ -188,14 +190,18 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                     val added = c.getLong(iAdded)
                     val modified = c.getLong(iModified)
                     val stored = c.getLong(iTaken)
-                    // No DATE_TAKEN: the capture time read from the file, if it was read already.
+                    val name = c.getString(iName).orEmpty()
+                    // No DATE_TAKEN: the capture time read from the file, if it was read already, else
+                    // the one in its name, else the file's modified time (after a phone change often
+                    // the day it was copied over).
                     val fromFile = if (stored > 0) null else exifDates[id]?.takeIf { it.dateModified == modified }
                     val taken = stored.takeIf { it > 0 }
                         ?: fromFile?.epochMs?.takeIf { it > 0 }
+                        ?: NameDates.parse(name, zone, now)
                         ?: ((modified.takeIf { it > 0 } ?: added) * 1000)
                     val item = MediaItem(
                         id = id,
-                        displayName = c.getString(iName).orEmpty(),
+                        displayName = name,
                         mimeType = mime,
                         dateTaken = taken,
                         dateAdded = added,
@@ -268,10 +274,13 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * Moves [items] into [relativePath]. Items already in that folder count as moved and are left
      * alone: a "move" into Download/ would otherwise copy and delete them, renaming each one.
      * [onItem] is called after each item, moved or not; cancelling stops before the next one.
+     * [onCopyStarted] gets the new row of a move done as a copy before any bytes are written (see
+     * [settleInterruptedCopy]).
      */
     suspend fun moveTo(
         items: List<MediaItem>,
         relativePath: String,
+        onCopyStarted: (item: MediaItem, copy: Uri) -> Unit = { _, _ -> },
         onItem: suspend (item: MediaItem, moved: Boolean, newId: Long?) -> Unit = { _, _, _ -> },
     ): MoveResult = withContext(Dispatchers.IO) {
         var moved = 0
@@ -283,7 +292,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             } else if (MediaFolders.sameFolder(item.relativePath, relativePath)) {
                 true
             } else if (MediaFolders.needsCopyToMove(relativePath)) {
-                moveByCopy(item, relativePath)?.let { newIds[item.id] = ContentUris.parseId(it) } != null
+                moveByCopy(item, relativePath, onCopyStarted)?.let { newIds[item.id] = ContentUris.parseId(it) } != null
             } else {
                 val values = ContentValues().apply { put(MediaColumns.RELATIVE_PATH, relativePath) }
                 runCatching { resolver.update(item.uri, values, null, null) > 0 }
@@ -300,13 +309,39 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * Download/ rows belong to the Downloads table, so a photo gets there as a new row plus a delete.
      * Returns the new row, or null when the move didn't happen.
      */
-    private fun moveByCopy(item: MediaItem, relativePath: String): Uri? {
-        val copy = copyOne(item, relativePath, keepFavorite = true) ?: return null
+    private fun moveByCopy(item: MediaItem, relativePath: String, onStarted: (MediaItem, Uri) -> Unit): Uri? {
+        val copy = copyOne(item, relativePath, keepFavorite = true, onStarted) ?: return null
         val deleted = runCatching { resolver.delete(item.uri, null, null) > 0 }
             .onFailure { Log.w(TAG, "Removing original after move failed for ${item.id}", it) }
             .getOrDefault(false)
         if (!deleted) runCatching { resolver.delete(copy, null, null) }
         return copy.takeIf { deleted }
+    }
+
+    /**
+     * Settles a copy that was started (its row [copy] made) but whose end was never written down,
+     * because the app was killed in between. A published copy is complete: it counts as done, and for
+     * a [move] the [original] (null when already gone) is removed now, or the copy is when that fails.
+     * A copy still pending is a partial file and is removed. Returns whether the item was copied/moved.
+     */
+    suspend fun settleInterruptedCopy(copy: Uri, original: MediaItem?, move: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE) }
+        val pending = runCatching {
+            resolver.query(copy, arrayOf(MediaColumns.IS_PENDING), args, null)?.use { c ->
+                if (c.moveToFirst()) c.getInt(0) == 1 else null
+            }
+        }.onFailure { Log.w(TAG, "Couldn't check interrupted copy $copy", it) }.getOrNull()
+            ?: return@withContext false
+        if (pending) {
+            runCatching { resolver.delete(copy, null, null) }
+            return@withContext false
+        }
+        if (!move || original == null) return@withContext true
+        val deleted = runCatching { resolver.delete(original.uri, null, null) > 0 }
+            .onFailure { Log.w(TAG, "Removing original after interrupted move failed for ${original.id}", it) }
+            .getOrDefault(false)
+        if (!deleted) runCatching { resolver.delete(copy, null, null) }
+        deleted
     }
 
     /**
@@ -329,24 +364,31 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     /**
      * Copies need no grant: the app owns the new rows. [onItem] is called after each item, copied or
-     * not; cancelling stops before the next one.
+     * not; cancelling stops before the next one. [onStarted] gets each new row before any bytes are
+     * written (see [settleInterruptedCopy]).
      */
     suspend fun copyTo(
         items: List<MediaItem>,
         relativePath: String,
+        onStarted: (item: MediaItem, copy: Uri) -> Unit = { _, _ -> },
         onItem: suspend (item: MediaItem, copied: Boolean) -> Unit = { _, _ -> },
     ): Int = withContext(Dispatchers.IO) {
         var copied = 0
         for (item in items) {
             currentCoroutineContext().ensureActive()
-            val ok = MediaFolders.accepts(relativePath, item.isVideo) && copyOne(item, relativePath) != null
+            val ok = MediaFolders.accepts(relativePath, item.isVideo) && copyOne(item, relativePath, onStarted = onStarted) != null
             if (ok) copied++
             onItem(item, ok)
         }
         copied
     }
 
-    private fun copyOne(item: MediaItem, relativePath: String, keepFavorite: Boolean = false): Uri? {
+    private fun copyOne(
+        item: MediaItem,
+        relativePath: String,
+        keepFavorite: Boolean = false,
+        onStarted: (MediaItem, Uri) -> Unit = { _, _ -> },
+    ): Uri? {
         val values = ContentValues().apply {
             put(MediaColumns.DISPLAY_NAME, item.displayName)
             put(MediaColumns.MIME_TYPE, item.mimeType)
@@ -359,6 +401,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             resolver.insert(MediaFolders.collection(relativePath, item.isVideo), values)
         }.onFailure { Log.w(TAG, "Copy insert failed for ${item.id}", it) }.getOrNull() ?: return null
         val ok = runCatching {
+            onStarted(item, target)
             resolver.openInputStream(item.uri)!!.use { input ->
                 resolver.openOutputStream(target)!!.use { output -> input.copyTo(output) }
             }
