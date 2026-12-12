@@ -193,10 +193,13 @@ class LibraryFeaturesTest {
         listOf(
             WidgetConfig(WidgetKind.Memories, WidgetShape.Flower),
             WidgetConfig(WidgetKind.People, WidgetShape.Circle, people = listOf(3, 9)),
+            WidgetConfig(WidgetKind.People, people = listOf(3), photos = listOf(40, 41)),
             WidgetConfig(WidgetKind.Album, WidgetShape.Arch, source = MediaSource.Folder(5, "A|B", "Pictures/A|B/")),
             WidgetConfig(WidgetKind.Album, source = MediaSource.UserAlbum(2, "x")),
         ).forEach { assertEquals(it, WidgetConfig.decode(it.encode())) }
         assertNull(WidgetConfig.decode("Nope|Circle|"))
+        // Widgets saved before photos could be picked still read.
+        assertEquals(WidgetConfig(WidgetKind.People, WidgetShape.Circle, people = listOf(3, 9)), WidgetConfig.decode("People|Circle|3,9"))
     }
 
     @Test

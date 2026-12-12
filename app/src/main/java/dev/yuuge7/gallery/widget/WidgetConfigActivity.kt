@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,9 +26,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -38,18 +45,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaSource
+import dev.yuuge7.gallery.data.faces.PersonMedia
 import dev.yuuge7.gallery.ui.people.FaceAvatar
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -89,6 +101,8 @@ class WidgetConfigActivity : ComponentActivity() {
 }
 
 private const val MAX_PEOPLE = 10
+private const val MAX_PHOTOS = 30
+private const val PHOTO_COLUMNS = 4
 
 @Composable
 private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -> Unit, onSave: (WidgetConfig) -> Unit) {
@@ -96,9 +110,22 @@ private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -
     var shape by remember { mutableStateOf(initial.shape) }
     var people by remember { mutableStateOf(initial.people.toSet()) }
     var source by remember { mutableStateOf(initial.source) }
+    var onlyPicked by remember { mutableStateOf(initial.photos.isNotEmpty()) }
+    var photos by remember { mutableStateOf(initial.photos.toSet()) }
+    // Photos of the chosen people, newest first, to pick from.
+    val media by container.media.media.collectAsStateWithLifecycle()
+    val links by produceState<List<PersonMedia>?>(null, kind) {
+        if (kind == WidgetKind.People) value = container.searchDb.faceDao().personMedia()
+    }
+    val candidates = remember(media, links, people) {
+        val ids = links.orEmpty().filter { it.personId in people }.mapTo(HashSet()) { it.mediaId }
+        media.orEmpty().filter { !it.isVideo && it.id in ids }
+    }
+    // A photo stays picked only while one of the chosen people is in it (until the lists load, keep all).
+    val picked = if (links == null || media == null) photos else candidates.mapTo(HashSet()) { it.id }.let { ids -> photos.filterTo(HashSet()) { it in ids } }
     val ready = when (kind) {
         WidgetKind.Memories -> true
-        WidgetKind.People -> people.isNotEmpty()
+        WidgetKind.People -> people.isNotEmpty() && (!onlyPicked || picked.isNotEmpty())
         WidgetKind.Album -> source != null
     }
     Scaffold(
@@ -123,7 +150,14 @@ private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -
             ) {
                 TextButton(onClick = onCancel) { Text("Cancel") }
                 Spacer(Modifier.size(8.dp))
-                Button(onClick = { onSave(WidgetConfig(kind, shape, people.toList(), source)) }, enabled = ready) { Text("Save") }
+                Button(
+                    onClick = {
+                        // Keep the picked photos in library order so the rotation is stable.
+                        val order = candidates.map { it.id }.filter { it in picked }.ifEmpty { picked.toList() }
+                        onSave(WidgetConfig(kind, shape, people.toList(), if (onlyPicked) order else emptyList(), source))
+                    },
+                    enabled = ready,
+                ) { Text("Save") }
             }
         },
     ) { padding ->
@@ -149,6 +183,32 @@ private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -
                 WidgetKind.People -> {
                     item { SectionTitle("People") }
                     item { PeopleList(people) { people = it } }
+                    if (people.isNotEmpty()) {
+                        item {
+                            SectionTitle("Photos")
+                            ChoiceRow("All their photos", !onlyPicked) { onlyPicked = false }
+                            ChoiceRow("Only photos I pick", onlyPicked) { onlyPicked = true }
+                        }
+                        if (onlyPicked) {
+                            item {
+                                Text(
+                                    when {
+                                        links == null || media == null -> "Loading photos…"
+                                        candidates.isEmpty() -> "No photos of them yet."
+                                        else -> "${picked.size} of up to $MAX_PHOTOS picked. Tap photos to pick them; the widget shows only these."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                            items(candidates.chunked(PHOTO_COLUMNS), key = { "photos-" + it.first().id }) { row ->
+                                PhotoRow(row, picked, canAdd = picked.size < MAX_PHOTOS) { id ->
+                                    photos = if (id in picked) picked - id else picked + id
+                                }
+                            }
+                        }
+                    }
                 }
                 WidgetKind.Album -> {
                     item { SectionTitle("Album") }
@@ -227,6 +287,57 @@ private fun PeopleList(selected: Set<Long>, onChange: (Set<Long>) -> Unit) {
                 Checkbox(checked = on, onCheckedChange = null, enabled = on || selected.size < MAX_PEOPLE)
             }
         }
+    }
+}
+
+@Composable
+private fun ChoiceRow(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.size(12.dp))
+        Text(text, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+private fun PhotoRow(row: List<MediaItem>, picked: Set<Long>, canAdd: Boolean, onToggle: (Long) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        row.forEach { item ->
+            val on = item.id in picked
+            Box(
+                Modifier
+                    .weight(1f)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .toggleable(value = on, enabled = on || canAdd, role = Role.Checkbox) { onToggle(item.id) }
+                    .semantics { contentDescription = item.displayName }
+            ) {
+                Thumbnail(item, Modifier.fillMaxSize().then(if (on) Modifier.padding(6.dp).clip(RoundedCornerShape(6.dp)) else Modifier))
+                if (on) {
+                    Icon(
+                        Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(2.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape),
+                    )
+                }
+            }
+        }
+        repeat(PHOTO_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 

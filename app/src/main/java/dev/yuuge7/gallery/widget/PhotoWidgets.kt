@@ -159,10 +159,10 @@ object PhotoWidgets {
         if (pick == null) {
             val text = when (config.kind) {
                 WidgetKind.Memories -> "Your memories will show up here"
-                WidgetKind.People -> "No photos of this person yet"
+                WidgetKind.People -> if (config.photos.isNotEmpty()) "The photos you picked are gone. Tap to pick others" else "No photos of this person yet"
                 WidgetKind.Album -> "This album is empty"
             }
-            show(context, manager, id, null, null, text)
+            show(context, manager, id, null, null, text, setup = config.kind == WidgetKind.People && config.photos.isNotEmpty())
             return
         }
         val bitmap = render(context, manager, id, pick.item, config.shape)
@@ -199,11 +199,15 @@ object PhotoWidgets {
                 val wanted = config.people.toSet()
                 val links = container.searchDb.faceDao().personMedia().filter { it.personId in wanted }
                 val byMedia = links.groupBy({ it.mediaId }, { it.personId })
-                val pool = all.filter { !it.isVideo && it.id in byMedia }
+                val picked = config.photos.toSet()
+                val pool = if (picked.isNotEmpty()) all.filter { it.id in picked }
+                else all.filter { !it.isVideo && it.id in byMedia }
                 if (pool.isEmpty()) return null
                 val item = choose(pool)
                 val names = withTimeoutOrNull(5_000) { container.people.loaded.filterNotNull().first() }.orEmpty().associate { it.id to it.name }
-                val title = byMedia[item.id].orEmpty().mapNotNull { names[it] }.distinct().joinToString(" & ").ifEmpty { "People" }
+                // A picked photo whose face is no longer linked still gets the chosen people's names.
+                val shown = byMedia[item.id] ?: config.people
+                val title = shown.mapNotNull { names[it] }.distinct().joinToString(" & ").ifEmpty { "People" }
                 Pick(item, title, date(item))
             }
             WidgetKind.Album -> {

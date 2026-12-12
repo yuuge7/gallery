@@ -17,6 +17,8 @@ data class WidgetConfig(
     val shape: WidgetShape = WidgetShape.Rounded,
     /** People widget: whose photos it shows. */
     val people: List<Long> = emptyList(),
+    /** People widget: only these photos (media ids); empty means every photo of [people]. */
+    val photos: List<Long> = emptyList(),
     /** Album widget: where its photos come from. */
     val source: MediaSource? = null,
 ) {
@@ -24,7 +26,8 @@ data class WidgetConfig(
         kind.name,
         shape.name,
         when (kind) {
-            WidgetKind.People -> people.joinToString(",")
+            // "1,2" or, with picked photos, "1,2;10,11,12". Older widgets have no ";" part.
+            WidgetKind.People -> people.joinToString(",") + if (photos.isEmpty()) "" else ";" + photos.joinToString(",")
             WidgetKind.Album -> source?.let { RouteCodec.encode(Route.Album(it)) }.orEmpty()
             WidgetKind.Memories -> ""
         },
@@ -38,7 +41,15 @@ data class WidgetConfig(
             val data = parts.getOrElse(2) { "" }
             when (kind) {
                 WidgetKind.Memories -> WidgetConfig(kind, shape)
-                WidgetKind.People -> WidgetConfig(kind, shape, people = data.split(',').mapNotNull { it.toLongOrNull() })
+                WidgetKind.People -> {
+                    val (who, picked) = data.split(';', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                    WidgetConfig(
+                        kind,
+                        shape,
+                        people = who.split(',').mapNotNull { it.toLongOrNull() },
+                        photos = picked.split(',').mapNotNull { it.toLongOrNull() },
+                    )
+                }
                 WidgetKind.Album -> WidgetConfig(kind, shape, source = (RouteCodec.decode(data) as? Route.Album)?.source)
             }
         }.getOrNull()
