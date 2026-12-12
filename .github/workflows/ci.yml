@@ -16,6 +16,13 @@ concurrency:
 permissions:
   contents: read
 
+# Hosted runners have little RAM (7 GB on private repos). With everything restored from the build
+# cache, lint (4 analyses), unit tests and R8 start at once; on top of a separate Kotlin daemon that
+# exhausted memory and the runner was killed ("lost communication with the server"). Compile Kotlin
+# inside the Gradle daemon and cap parallel workers.
+env:
+  GRADLE_CI_FLAGS: --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process
+
 jobs:
   checks:
     name: Unit tests and lint
@@ -34,7 +41,7 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Unit tests and lint
-        run: bash ./gradlew testDebugUnitTest lintDebug
+        run: bash ./gradlew $GRADLE_CI_FLAGS testDebugUnitTest lintDebug
 
       - name: Keep reports
         if: always()
@@ -70,7 +77,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Build the app and test APKs
-        run: bash ./gradlew assembleDebug assembleDebugAndroidTest
+        run: bash ./gradlew $GRADLE_CI_FLAGS assembleDebug assembleDebugAndroidTest
 
       - name: Run instrumented tests
         uses: reactivecircus/android-emulator-runner@v2
@@ -81,7 +88,7 @@ jobs:
           disable-animations: true
           # The debug APK carries both ABIs (~165 MB); the default data partition can be too small.
           disk-size: 6G
-          script: bash ./gradlew connectedDebugAndroidTest --stacktrace
+          script: bash ./gradlew $GRADLE_CI_FLAGS connectedDebugAndroidTest --stacktrace
 
       - name: Keep reports
         if: always()

@@ -25,8 +25,13 @@ concurrency:
 permissions:
   contents: write
 
+# Hosted runners have little RAM (7 GB on private repos). With everything restored from the build
+# cache, lint (4 analyses), unit tests and R8 start at once; on top of a separate Kotlin daemon that
+# exhausted memory and the runner was killed ("lost communication with the server"). Compile Kotlin
+# inside the Gradle daemon and cap parallel workers.
 env:
   APP_NAME: Gallery
+  GRADLE_CI_FLAGS: --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process
 
 jobs:
   version:
@@ -86,7 +91,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Build the app and test APKs
-        run: bash ./gradlew assembleDebug assembleDebugAndroidTest
+        run: bash ./gradlew $GRADLE_CI_FLAGS assembleDebug assembleDebugAndroidTest
 
       - name: Run instrumented tests
         uses: reactivecircus/android-emulator-runner@v2
@@ -97,7 +102,7 @@ jobs:
           disable-animations: true
           # The debug APK carries both ABIs (~165 MB); the default data partition can be too small.
           disk-size: 6G
-          script: bash ./gradlew connectedDebugAndroidTest --stacktrace
+          script: bash ./gradlew $GRADLE_CI_FLAGS connectedDebugAndroidTest --stacktrace
 
       - name: Keep reports
         if: always()
@@ -144,13 +149,17 @@ jobs:
           echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
-      - name: Test, lint and build signed APK
+      # Two Gradle runs, so lint and R8 (the biggest memory users) never run at the same time.
+      - name: Unit tests and lint
+        run: bash ./gradlew $GRADLE_CI_FLAGS testDebugUnitTest lintDebug
+
+      - name: Build signed APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: >-
-          bash ./gradlew testDebugUnitTest lintDebug assembleRelease
+          bash ./gradlew $GRADLE_CI_FLAGS assembleRelease
           -PappVersionName="$VERSION"
           -PappVersionCode="${{ needs.version.outputs.code }}"
 
