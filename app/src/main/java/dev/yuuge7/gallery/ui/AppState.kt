@@ -63,6 +63,28 @@ data class RestoredViewer(val id: Long, val trash: Boolean) {
     }
 }
 
+/**
+ * An editor that was open when Android ended the process: the item it edited and its unsaved
+ * edits ([draft], the editor's own format), reopened once the library is read again.
+ */
+data class RestoredEditor(val id: Long, val video: Boolean, val draft: String?) {
+    fun encode(): String = "${if (video) "video" else "photo"}:$id:${draft.orEmpty()}"
+
+    companion object {
+        fun decode(value: String?): RestoredEditor? {
+            val parts = value?.split(':', limit = 3) ?: return null
+            if (parts.size != 3) return null
+            val id = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+            val video = when (parts[0]) {
+                "photo" -> false
+                "video" -> true
+                else -> return null
+            }
+            return RestoredEditor(id, video, parts[2].ifEmpty { null })
+        }
+    }
+}
+
 /** Window-space rects of grid cells on screen, so the viewer can grow out of and back into them. */
 class ThumbBounds {
     private val map = HashMap<Long, Rect>()
@@ -92,6 +114,19 @@ class AppState {
 
     var editing by mutableStateOf<MediaItem?>(null)
     var editingVideo by mutableStateOf<MediaItem?>(null)
+
+    /** The open editor's unsaved edits, kept up to date by it; saved with the rest on process death. */
+    var editorDraft: String? = null
+
+    /** An editor open when Android ended the process, reopened by GalleryRoot. */
+    var editorToRestore by mutableStateOf<RestoredEditor?>(null)
+
+    fun closeEditor() {
+        editing = null
+        editingVideo = null
+        editorDraft = null
+        editorToRestore = null
+    }
     var story by mutableStateOf<Memory?>(null)
 
     val snackbar = SnackbarHostState()
@@ -154,14 +189,18 @@ class AppState {
         /**
          * Keeps the tab, the screens opened on top of it, the search text and the photo an open
          * viewer shows when Android ends the process in the background, so coming back doesn't start
-         * over on Photos. The editor and memory reel are not kept: they hold unsaved edits and
-         * live lists.
+         * over on Photos. An open editor is kept with its unsaved edits. The memory reel is not:
+         * it plays a live list.
          */
         val Saver: Saver<AppState, Any> = listSaver(
             save = { state ->
                 val viewer = state.viewer?.let { session -> RestoredViewer.of(session, state.viewerCurrentId) }
                     ?: state.viewerToRestore
-                listOf(state.tab.name, state.searchQuery, viewer?.encode().orEmpty()) +
+                // A file another app opened (id -1) isn't in the library: nothing to reopen.
+                val editor = state.editing?.takeIf { it.id > 0 }?.let { RestoredEditor(it.id, false, state.editorDraft) }
+                    ?: state.editingVideo?.takeIf { it.id > 0 }?.let { RestoredEditor(it.id, true, state.editorDraft) }
+                    ?: state.editorToRestore
+                listOf(state.tab.name, state.searchQuery, viewer?.encode().orEmpty(), editor?.encode().orEmpty()) +
                     state.stack.map(RouteCodec::encode)
             },
             restore = { saved ->
@@ -169,7 +208,8 @@ class AppState {
                     tab = runCatching { Tab.valueOf(saved[0] as String) }.getOrDefault(Tab.Photos)
                     searchQuery = saved[1] as String
                     viewerToRestore = RestoredViewer.decode(saved.getOrNull(2) as? String)
-                    saved.drop(3).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
+                    editorToRestore = RestoredEditor.decode(saved.getOrNull(3) as? String)
+                    saved.drop(4).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
                 }
             },
         )

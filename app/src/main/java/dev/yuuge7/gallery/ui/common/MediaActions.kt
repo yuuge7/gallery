@@ -274,7 +274,9 @@ class MediaActions internal constructor(
             return null
         }
         val known = HashMap<Long, MediaItem>()
-        repo.media.filterNotNull().first().associateByTo(known) { it.id }
+        // Bounded like the trash lookup: a library that never loads must not hold the request forever.
+        // Kinds that need no details go on with stubs; the others skip what they can't find.
+        withTimeoutOrNull(10_000) { repo.media.filterNotNull().first() }?.associateByTo(known) { it.id }
         if (saved.kind == RequestKind.Restore || saved.kind == RequestKind.Untrash || saved.kind == RequestKind.Delete) {
             withTimeoutOrNull(5_000) { repo.trash.filterNotNull().first() }?.associateByTo(known) { it.id }
         }
@@ -452,8 +454,8 @@ class MediaActions internal constructor(
             message(it)
             return
         }
-        val name = cleanFileName(newBaseName)
-        if (name == item.baseName) return
+        val name = withoutExtension(cleanFileName(newBaseName), item.extension)
+        if (name.isEmpty() || name == item.baseName) return
         request(listOf(item), RequestKind.Rename(name))
     }
 
@@ -568,7 +570,7 @@ class MediaActions internal constructor(
          * leading dot (a hidden file or folder that would vanish from every gallery).
          */
         fun cleanFileName(raw: String): String =
-            raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "").trim().trimStart('.').trim()
+            raw.replace(RESERVED, "").trim().trimStart('.').trim()
 
         /**
          * Longest name the user may type, in UTF-8 bytes. Android allows 255 per file or folder name;
@@ -582,10 +584,29 @@ class MediaActions internal constructor(
             val name = cleanFileName(raw)
             return when {
                 name.isEmpty() -> "Use letters or numbers"
+                // Said, not silently dropped: "a/b" would otherwise become "ab" without a word.
+                RESERVED.containsMatchIn(raw) -> "Can't use \\ / : * ? \" < > |"
                 name.toByteArray(Charsets.UTF_8).size > MAX_NAME_BYTES -> "Name is too long"
                 else -> null
             }
         }
+
+        private val RESERVED = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+
+        /**
+         * [name] without a typed extension the file keeps anyway: the extension is added back on
+         * rename, so "trip.jpg" for a JPEG would become "trip.jpg.jpg". "jpeg" and "jpg" are one type.
+         */
+        fun withoutExtension(name: String, extension: String): String {
+            if (extension.isEmpty()) return name
+            val typed = name.substringAfterLast('.', "").lowercase()
+            if (typed.isEmpty() || name.length == typed.length + 1) return name
+            val ext = extension.lowercase()
+            val same = typed == ext || (typed in JPEG && ext in JPEG)
+            return if (same) name.dropLast(typed.length + 1).trimEnd() else name
+        }
+
+        private val JPEG = setOf("jpg", "jpeg")
 
         /**
          * What to tell the user after renaming to [name] produced [saved] (the full file name, or

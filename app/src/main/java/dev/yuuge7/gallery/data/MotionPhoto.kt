@@ -5,7 +5,9 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
 
 /**
  * Motion photos: a still photo (JPEG or HEIC) with a short video appended to the end of the same
@@ -65,6 +67,26 @@ object MotionPhoto {
         return null
     }
 
+    /**
+     * [findFtyp] over a file of [size] bytes read a chunk at a time through [readAt], so a huge
+     * photo is never held in memory whole.
+     */
+    fun scanFtyp(size: Long, from: Long, readAt: (offset: Long, length: Int) -> ByteArray?): Long? {
+        var pos = from
+        while (pos < size) {
+            // A few bytes of overlap: a box whose size field or name straddles two chunks is still found.
+            val start = maxOf(0L, pos - 7)
+            val len = minOf(SCAN_CHUNK.toLong(), size - start).toInt()
+            if (len < 8) return null
+            val chunk = readAt(start, len) ?: return null
+            findFtyp(chunk, from = 4)?.let { return start + it }
+            pos = start + len
+        }
+        return null
+    }
+
+    private const val SCAN_CHUNK = 1 shl 20
+
     fun isFlagged(head: ByteArray): Boolean = FLAG.containsMatchIn(String(head, Charsets.ISO_8859_1))
 
     private val FLAG = Regex("""(MotionPhoto|MicroVideo)(="1"|>1<)""")
@@ -72,6 +94,9 @@ object MotionPhoto {
     private val ITEM = Regex("""<[\w-]*:?Item\b([^>]*)/?>""")
     private val SEMANTIC_MOTION = Regex("""Semantic="MotionPhoto"""")
     private val LENGTH = Regex("""Length="(\d+)"""")
+
+    /** Markers made since start; the cache is trimmed every so often as they pile up. */
+    @Volatile private var markersMade = 0
 
     private val MOTION_MIMES = setOf("image/jpeg", "image/heic", "image/heif")
 
@@ -91,20 +116,52 @@ object MotionPhoto {
             val head = resolver.openInputStream(item.uri)?.use { it.readUpTo(HEAD_BYTES) } ?: return@withContext null
             if (!isFlagged(head)) {
                 none.createNewFile()
+                if (++markersMade % 200 == 0) trim(dir)
                 return@withContext null
             }
-            val bytes = resolver.openInputStream(item.uri)?.use { it.readBytes() } ?: return@withContext null
-            val size = bytes.size.toLong()
-            val start = locate(head, size) { off, len ->
-                if (off < 0 || off + len > size) null else bytes.copyOfRange(off.toInt(), (off + len).toInt())
-            } ?: findFtyp(bytes, from = minOf(bytes.size, 1024))
-            if (start == null || start <= 0 || start >= size - 8) {
-                none.createNewFile()
-                return@withContext null
+            // Random access: only the bytes looked at are read, never the whole (possibly huge) file.
+            val pfd = resolver.openFileDescriptor(item.uri, "r") ?: return@withContext null
+            pfd.use {
+                FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                    val size = channel.size()
+                    val readAt = { off: Long, len: Int ->
+                        if (off < 0 || len < 0 || off + len > size) null
+                        else {
+                            val buf = ByteBuffer.allocate(len)
+                            var at = off
+                            while (buf.hasRemaining()) {
+                                val r = channel.read(buf, at)
+                                if (r < 0) break
+                                at += r
+                            }
+                            if (buf.hasRemaining()) null else buf.array()
+                        }
+                    }
+                    val start = locate(head, size, readAt) ?: scanFtyp(size, from = minOf(size, 1024L), readAt)
+                    if (start == null || start <= 0 || start >= size - 8) {
+                        none.createNewFile()
+                        return@withContext null
+                    }
+                    // Old versions of this photo's video are of no use any more.
+                    dir.listFiles { f -> f.name.startsWith("${item.id}-") && f != out }?.forEach { it.delete() }
+                    // Written under a temporary name: a kill mid-write must not leave a cut-off video
+                    // that the check above would serve from then on.
+                    val tmp = File(dir, out.name + ".tmp")
+                    tmp.outputStream().channel.use { dst ->
+                        var at = start
+                        while (at < size) {
+                            val n = channel.transferTo(at, size - at, dst)
+                            if (n <= 0) break
+                            at += n
+                        }
+                        check(at == size) { "Short copy" }
+                    }
+                    if (!tmp.renameTo(out)) {
+                        tmp.delete()
+                        return@withContext null
+                    }
+                }
             }
-            // Old versions of this photo's video are of no use any more.
-            dir.listFiles { f -> f.name.startsWith("${item.id}-") && f != out }?.forEach { it.delete() }
-            out.outputStream().use { it.write(bytes, start.toInt(), (size - start).toInt()) }
             trim(dir)
             out
         } catch (e: Exception) {
@@ -113,11 +170,21 @@ object MotionPhoto {
         }
     }
 
-    /** Keeps the cache to the most recently made ~40 videos. */
+    /**
+     * Keeps the cache to the most recently made ~40 videos and ~2000 "no video" markers (empty
+     * files, one per photo version looked at), and drops temporary files a killed write left.
+     */
     private fun trim(dir: File) {
-        val files = dir.listFiles { f -> f.name.endsWith(".mp4") } ?: return
-        if (files.size <= 40) return
-        files.sortedBy { it.lastModified() }.take(files.size - 40).forEach { it.delete() }
+        // Old ones only: a write still running (another photo) keeps its file.
+        val stale = System.currentTimeMillis() - 10 * 60_000L
+        dir.listFiles { f -> f.name.endsWith(".tmp") && f.lastModified() < stale }?.forEach { it.delete() }
+        fun keep(suffix: String, max: Int) {
+            val files = dir.listFiles { f -> f.name.endsWith(suffix) } ?: return
+            if (files.size <= max) return
+            files.sortedBy { it.lastModified() }.take(files.size - max).forEach { it.delete() }
+        }
+        keep(".mp4", 40)
+        keep(".none", 2000)
     }
 
     private fun InputStream.readUpTo(n: Int): ByteArray {

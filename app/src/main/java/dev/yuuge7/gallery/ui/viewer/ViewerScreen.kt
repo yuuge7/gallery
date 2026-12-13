@@ -785,7 +785,9 @@ private fun PhotoPage(
                         ImageRequest.Builder(context)
                             .data(item.uri)
                             .size(4096)
-                            .precision(Precision.INEXACT)
+                            // Exact: inexact keeps the power-of-two subsample, which for a 108 MP photo
+                            // is 6000×4500 (108 MB). Scaled to fit 4096 it is ~50 MB at most.
+                            .precision(Precision.EXACT)
                             .memoryCacheKey("hi:${item.uri}:${item.dateModified}")
                             .build()
                     },

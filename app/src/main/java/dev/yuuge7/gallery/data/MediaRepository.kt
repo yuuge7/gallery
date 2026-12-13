@@ -243,9 +243,39 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         GoneIds.find(
             known = known,
             live = live.mapTo(HashSet()) { it.id },
-            trashed = { withContext(Dispatchers.IO) { load(trashed = true) }?.mapTo(HashSet()) { it.id } },
+            // Pending rows are left out of the library, but they aren't deleted: one another app is
+            // rewriting right now must keep its labels, names and albums.
+            trashed = {
+                withContext(Dispatchers.IO) {
+                    val trash = load(trashed = true) ?: return@withContext null
+                    val pending = pendingIds() ?: return@withContext null
+                    trash.mapTo(HashSet()) { it.id }.apply { addAll(pending) }
+                }
+            },
             fullyReadable = ::libraryFullyReadable,
         )
+
+    /** Ids of photos and videos still being written (IS_PENDING), trashed or not; null when the query failed. */
+    private fun pendingIds(): Set<Long>? {
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
+            )
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+        }
+        return try {
+            val ids = HashSet<Long>()
+            resolver.query(FILES_URI, arrayOf(FileColumns._ID), args, null)?.use { c ->
+                while (c.moveToNext()) ids += c.getLong(0)
+            }
+            ids
+        } catch (e: Exception) {
+            Log.w(TAG, "Pending query failed", e)
+            null
+        }
+    }
 
     private fun libraryFullyReadable(): Boolean =
         Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED && mediaAccess(context) == MediaAccess.Full
@@ -444,10 +474,12 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         val target = resolver.insert(MediaFolders.collection(folder, isVideo = false), values)
             ?: return@withContext null
         try {
-            resolver.openOutputStream(target)!!.use {
+            val written = resolver.openOutputStream(target)!!.use {
                 if (png) bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                 else bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)
             }
+            // A failed encode leaves an empty or broken file: never publish it as a saved copy.
+            check(written) { "Encoding the edited photo failed" }
             copyExif(original, target)
             publish(target, mime, original.dateTaken)
             target
@@ -476,11 +508,13 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             ?: return@withContext null
         try {
             resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-            resolver.update(target, ContentValues().apply {
+            val published = resolver.update(target, ContentValues().apply {
                 put(MediaColumns.IS_PENDING, 0)
                 // Kept when the file itself carries no capture time (the editor's output has none).
                 put(MediaColumns.DATE_TAKEN, original.dateTaken)
             }, null, null)
+            // Still pending, it would stay hidden from every app while the editor says "saved".
+            check(published > 0) { "Publishing the edited video failed" }
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited video failed", e)
@@ -514,7 +548,9 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                 }
             }.onFailure { Log.w(TAG, "Couldn't keep capture time on $target", it) }
         }
-        resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+        // Callers treat a throw as failure and remove the row; one left pending would be hidden for good.
+        val published = resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+        check(published > 0) { "Publishing $target failed" }
     }
 
     /**

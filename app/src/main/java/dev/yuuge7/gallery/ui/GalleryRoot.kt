@@ -143,9 +143,10 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
     var access by remember { mutableStateOf(mediaAccess(context)) }
-    var asked by remember { mutableStateOf(false) }
+    // Saveable: after process death on the permission screen the right button shows at once.
+    var asked by rememberSaveable { mutableStateOf(false) }
     // Android stops showing the prompt after repeated denials; then only app settings can grant access.
-    var blocked by remember { mutableStateOf(false) }
+    var blocked by rememberSaveable { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         asked = true
@@ -189,7 +190,11 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         if (request.token == handled || access == MediaAccess.None) return@LaunchedEffect
         val all = container.media.media.filterNotNull().first()
         handled = request.token
-        val item = all.firstOrNull { it.id == request.mediaId } ?: return@LaunchedEffect
+        val item = all.firstOrNull { it.id == request.mediaId } ?: run {
+            // Deleted or moved since the widget drew it: say so rather than open nothing.
+            appState.snackbar.showSnackbar("That photo is no longer on this device")
+            return@LaunchedEffect
+        }
         val timeline = container.timeline.filterNotNull().first()
         if (timeline.any { it.id == item.id }) appState.openViewer(container.timeline, timeline, item)
         else appState.openViewer(container.media.media, all, item)
@@ -216,6 +221,18 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
             }
         }
         appState.viewerToRestore = null
+    }
+
+    // An editor that was open when Android ended the process: open it again with its unsaved edits.
+    LaunchedEffect(access) {
+        val restore = appState.editorToRestore ?: return@LaunchedEffect
+        if (access == MediaAccess.None) return@LaunchedEffect
+        val item = container.media.media.filterNotNull().first().firstOrNull { it.id == restore.id }
+        if (appState.editorToRestore == restore && appState.editing == null && appState.editingVideo == null && item != null) {
+            appState.editorDraft = restore.draft
+            if (restore.video) appState.editingVideo = item else appState.editing = item
+        }
+        appState.editorToRestore = null
     }
 
     if (access == MediaAccess.None) {
@@ -281,16 +298,16 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         }
         appState.editingVideo?.let { item ->
             key(item.id) {
-                VideoEditorScreen(item) { savedId ->
-                    appState.editingVideo = null
+                VideoEditorScreen(item, draft = appState.editorDraft, onDraft = { appState.editorDraft = it }) { savedId ->
+                    appState.closeEditor()
                     if (savedId != null) appState.viewerJumpTo = savedId
                 }
             }
         }
         appState.editing?.let { item ->
             key(item.id) {
-                EditorScreen(item) { savedId ->
-                    appState.editing = null
+                EditorScreen(item, draft = appState.editorDraft, onDraft = { appState.editorDraft = it }) { savedId ->
+                    appState.closeEditor()
                     if (savedId != null) appState.viewerJumpTo = savedId
                 }
             }

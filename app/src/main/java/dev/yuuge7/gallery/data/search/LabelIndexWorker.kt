@@ -15,6 +15,7 @@ import com.google.mlkit.vision.label.ImageLabeler
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import dev.yuuge7.gallery.GalleryApp
+import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
@@ -37,7 +38,7 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.labelDao()
-        val enabled = suspend { container.settings.loaded.first().labelIndexing }
+        val enabled = suspend { container.settings.fromDisk.first().labelIndexing }
         if (!enabled()) return Result.success()
         val labeler = lazy {
             ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(CONFIDENCE).build())
@@ -71,7 +72,9 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val labels = try {
                 val bitmap = resolver.loadThumbnail(item.uri, Size(INPUT_PX, INPUT_PX), null)
                 try {
-                    labeler.process(InputImage.fromBitmap(bitmap, 0)).await()
+                    // ML Kit refuses images under 32 px a side: a sliver or icon has nothing to label.
+                    if (bitmap.width < ML_MIN_PX || bitmap.height < ML_MIN_PX) emptyList()
+                    else labeler.process(InputImage.fromBitmap(bitmap, 0)).await()
                 } finally {
                     bitmap.recycle()
                 }

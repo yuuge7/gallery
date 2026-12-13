@@ -218,11 +218,37 @@ object DuplicateFinder {
             return r
         }
         val exactPairs = HashSet<Long>()
+        // "Not duplicates" holds for whole groups, not only the direct pair: when C is a copy of
+        // both A and B, linking A–C and B–C must not pull A and B back together. Each group keeps
+        // its members and every photo one of them was said to differ from.
+        val partners = HashMap<Long, MutableSet<Long>>()
+        for ((a, b) in notDuplicates) {
+            partners.getOrPut(a) { HashSet() } += b
+            partners.getOrPut(b) { HashSet() } += a
+        }
+        val members = HashMap<Int, MutableList<Long>>()
+        val blocked = HashMap<Int, MutableSet<Long>>()
         fun link(i: Int, j: Int, exact: Boolean) {
-            val a = photos[i].id
-            val b = photos[j].id
-            if ((minOf(a, b) to maxOf(a, b)) in notDuplicates) return
-            parent[root(i)] = root(j)
+            val ri = root(i)
+            val rj = root(j)
+            if (ri == rj) {
+                if (exact) exactPairs += pairKey(i, j)
+                return
+            }
+            if (partners.isNotEmpty()) {
+                val mi = members.getOrPut(ri) { mutableListOf(photos[ri].id) }
+                val mj = members.getOrPut(rj) { mutableListOf(photos[rj].id) }
+                val bi = blocked.getOrPut(ri) { partners[photos[ri].id]?.toHashSet() ?: HashSet() }
+                val bj = blocked.getOrPut(rj) { partners[photos[rj].id]?.toHashSet() ?: HashSet() }
+                // The relation is symmetric: one direction finds every clash.
+                val (small, big) = if (mi.size <= mj.size) mi to bj else mj to bi
+                if (small.any { it in big }) return
+                mj += mi
+                bj += bi
+                members.remove(ri)
+                blocked.remove(ri)
+            }
+            parent[ri] = rj
             if (exact) exactPairs += pairKey(i, j)
         }
 

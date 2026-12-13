@@ -26,6 +26,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -138,5 +140,23 @@ fun LibrarySelectionBar(selected: List<MediaItem>, userAlbumId: Long? = null, on
                 }
             },
         )
+    }
+}
+
+/**
+ * Drops selected ids that are no longer in [items] (deleted, moved or filtered away elsewhere).
+ * MediaGrid does this too, but it isn't shown while the list is empty, and then "3 selected" would
+ * stay up over the empty screen with actions for nothing. Null [items] (still loading) keeps it.
+ */
+@Composable
+fun PruneSelection(items: List<MediaItem>?, selection: Set<Long>, onChange: (Set<Long>) -> Unit) {
+    val current by rememberUpdatedState(selection)
+    val change by rememberUpdatedState(onChange)
+    LaunchedEffect(items) {
+        val list = items ?: return@LaunchedEffect
+        val selected = current
+        if (selected.isEmpty()) return@LaunchedEffect
+        val present = list.mapTo(HashSet(list.size)) { it.id }
+        if (selected.any { it !in present }) change(selected.filterTo(HashSet()) { it in present })
     }
 }

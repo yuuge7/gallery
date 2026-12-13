@@ -213,7 +213,8 @@ fun DuplicatesScreen() {
                         onToggle = { id -> marked = if (id in live) live - id else live + id },
                         onOpen = { item -> appState.openViewer(flowOf(group.items), group.items, item) },
                         onKeepBest = {
-                            val others = group.items.drop(1).map { it.id }
+                            // Favorites are never picked for you (see the note above), like "Select all but the best".
+                            val others = group.items.drop(1).filter { !it.isFavorite }.map { it.id }
                             marked = live - group.items.first().id + others
                         },
                         onNotDuplicates = {

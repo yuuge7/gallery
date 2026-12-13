@@ -96,6 +96,12 @@ class WidgetConfigActivity : ComponentActivity() {
             GalleryTheme(settings.theme, settings.dynamicColor) {
                 CompositionLocalProvider(LocalAppContainer provides container) {
                     ConfigScreen(kind, existing ?: WidgetConfig(kind), onCancel = { finish() }) { config ->
+                        // Removed from the home screen while this was open: saving would leave an
+                        // entry behind that a new widget reusing the id would pick up.
+                        if (PhotoWidgets.kindOf(this, id) != kind) {
+                            finish()
+                            return@ConfigScreen
+                        }
                         WidgetStore.put(this, id, config)
                         PhotoWidgets.refreshSoon(this)
                         PhotoWidgets.schedule(this)

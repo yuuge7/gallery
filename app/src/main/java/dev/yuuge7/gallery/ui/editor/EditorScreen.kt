@@ -107,7 +107,14 @@ private val EditorColors = darkColorScheme(
 
 /** Photo editor: crop / rotate / flip, light and color adjustments, filters. Saves a copy. */
 @Composable
-fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
+fun EditorScreen(
+    item: MediaItem,
+    /** Edits made before Android ended the process (see [EditorDraft]); null for a fresh start. */
+    draft: String? = null,
+    /** The current edits, each time they change, for the app to keep if the process is ended. */
+    onDraft: (String) -> Unit = {},
+    onClose: (savedId: Long?) -> Unit,
+) {
     val context = LocalContext.current
     val container = LocalAppContainer.current
     val actions = LocalMediaActions.current
@@ -120,10 +127,12 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
         if (base == null) loadFailed = true
     }
 
-    var params by remember { mutableStateOf(EditParams()) }
-    var tool by remember { mutableStateOf(Tool.Crop) }
+    val restored = remember { EditorDraft.decode(draft) }
+    var params by remember { mutableStateOf(restored?.params ?: EditParams()) }
+    var tool by remember { mutableStateOf(restored?.tool?.let { t -> Tool.entries.firstOrNull { it.name == t } } ?: Tool.Crop) }
     var selectedAdjust by remember { mutableStateOf(Adjust.Brightness) }
-    var aspect by remember { mutableStateOf<Float?>(null) }
+    var aspect by remember { mutableStateOf(restored?.aspect) }
+    LaunchedEffect(params, tool, aspect) { onDraft(EditorDraft(params, tool.name, aspect).encode()) }
     var saving by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var comparing by remember { mutableStateOf(false) }
@@ -131,8 +140,13 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
     val transformed = remember(base, params.quarterTurns, params.flip) {
         base?.let { EditOps.transform(it, params.quarterTurns, params.flip) }
     }
-    val cropped = remember(transformed, params.crop) { transformed?.let { EditOps.crop(it, params.crop) } }
-    val shown = if (tool == Tool.Crop) transformed else cropped
+    // Only outside the crop tool: while a handle is dragged the crop changes every frame, and each
+    // change would copy the whole photo (up to 2048 px, ~16 MB) just to throw it away.
+    val shown = if (tool == Tool.Crop) {
+        transformed
+    } else {
+        remember(transformed, params.crop) { transformed?.let { EditOps.crop(it, params.crop) } }
+    }
     val matrix = remember(params) { ColorMatrix(EditOps.colorMatrix(params).array) }
     val imageAspect = transformed?.let { it.width.toFloat() / it.height } ?: 1f
 
@@ -303,7 +317,7 @@ fun EditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
                         onValue = { a, v -> params = params.copy(adjust = params.adjust + (a to v)) },
                     )
                     Tool.Filters -> FilterTools(
-                        source = cropped,
+                        source = shown, // the cropped photo outside the crop tool
                         params = params,
                         onFilter = { params = params.copy(filter = it, filterStrength = 1f) },
                         onStrength = { params = params.copy(filterStrength = it) },
@@ -548,5 +562,19 @@ private fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     ) {
         Icon(icon, contentDescription = null)
         Text(label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** What the photo editor keeps across process death: the edits, the open tool and the crop ratio. */
+internal data class EditorDraft(val params: EditParams, val tool: String, val aspect: Float?) {
+    fun encode(): String = "${params.encode()}|$tool|${aspect ?: ""}"
+
+    companion object {
+        fun decode(value: String?): EditorDraft? {
+            val parts = value?.split('|') ?: return null
+            if (parts.size != 3) return null
+            val params = EditParams.decode(parts[0]) ?: return null
+            return EditorDraft(params, parts[1], parts[2].toFloatOrNull()?.takeIf { it > 0f && it.isFinite() })
+        }
     }
 }

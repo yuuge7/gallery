@@ -82,6 +82,37 @@ data class EditParams(
             adjust.values.all { it == 0f } && filter == Filter.None
 
     fun value(a: Adjust) = adjust[a] ?: 0f
+
+    /** As a plain string, kept across process death while the editor is open (see [decode]). */
+    fun encode(): String = listOf(
+        quarterTurns.toString(),
+        if (flip) "1" else "0",
+        "${crop.left},${crop.top},${crop.right},${crop.bottom}",
+        adjust.entries.joinToString(",") { "${it.key.name}=${it.value}" },
+        filter.name,
+        filterStrength.toString(),
+    ).joinToString(";")
+
+    companion object {
+        /** Null for anything [encode] didn't make; unknown adjustments or filters are dropped. */
+        fun decode(value: String?): EditParams? = runCatching {
+            val p = value!!.split(';')
+            val c = p[2].split(',').map { it.toFloat() }
+            val crop = Rect(c[0], c[1], c[2], c[3])
+            require(crop.left >= 0f && crop.top >= 0f && crop.right <= 1f && crop.bottom <= 1f && crop.width > 0f && crop.height > 0f)
+            EditParams(
+                quarterTurns = p[0].toInt(),
+                flip = p[1] == "1",
+                crop = crop,
+                adjust = p[3].split(',').filter { it.isNotEmpty() }.mapNotNull { e ->
+                    val a = runCatching { Adjust.valueOf(e.substringBefore('=')) }.getOrNull() ?: return@mapNotNull null
+                    a to e.substringAfter('=').toFloat().coerceIn(-1f, 1f)
+                }.toMap(),
+                filter = runCatching { Filter.valueOf(p[4]) }.getOrDefault(Filter.None),
+                filterStrength = p[5].toFloat().coerceIn(0f, 1f),
+            )
+        }.getOrNull()
+    }
 }
 
 object EditOps {

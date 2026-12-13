@@ -10,6 +10,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -18,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 enum class CropHandle { None, Move, TopLeft, TopRight, BottomLeft, BottomRight, Left, Top, Right, Bottom }
@@ -86,7 +91,11 @@ object CropMath {
         var width = r.width + if (growRight) dx else -dx
         val maxW = if (growRight) 1f - anchorX else anchorX
         val maxH = if (growDown) 1f - anchorY else anchorY
-        width = width.coerceIn(MIN_SIZE, min(maxW, maxH * ratio))
+        // Neither side smaller than MIN_SIZE, unless the locked ratio can't fit that at all (a 9:16
+        // crop of a long panorama is narrower than MIN_SIZE): then the largest that fits.
+        val hi = min(maxW, maxH * ratio)
+        val lo = min(max(MIN_SIZE, MIN_SIZE * ratio), hi)
+        width = width.coerceIn(lo, hi)
         val height = width / ratio
         val l = if (growRight) anchorX else anchorX - width
         val t = if (growDown) anchorY else anchorY - height
@@ -98,6 +107,21 @@ object CropMath {
         val (w, h) = if (ratio >= 1f) 1f to 1f / ratio else ratio to 1f
         val l = (1f - w) / 2
         val t = (1f - h) / 2
+        return Rect(l, t, l + w, t + h)
+    }
+
+    /**
+     * [r] grown or shrunk by [factor] about its center, ratio kept, within the image and no smaller
+     * than the minimum. For the accessibility actions, which can't drag a handle.
+     */
+    fun scale(r: Rect, factor: Float): Rect {
+        val maxF = min(1f / r.width, 1f / r.height)
+        val minF = max(MIN_SIZE / r.width, MIN_SIZE / r.height).coerceAtMost(maxF)
+        val f = factor.coerceIn(minF, maxF)
+        val w = r.width * f
+        val h = r.height * f
+        val l = (r.center.x - w / 2).coerceIn(0f, 1f - w)
+        val t = (r.center.y - h / 2).coerceIn(0f, 1f - h)
         return Rect(l, t, l + w, t + h)
     }
 
@@ -113,6 +137,18 @@ fun CropOverlay(crop: Rect, ratio: Float?, onChange: (Rect) -> Unit, modifier: M
     Canvas(
         modifier
             .fillMaxSize()
+            // The handles take drags only: TalkBack and switch access users get actions instead.
+            .semantics {
+                contentDescription = "Crop frame"
+                customActions = listOf(
+                    CustomAccessibilityAction("Make crop smaller") { onChange(CropMath.scale(current, 0.85f)); true },
+                    CustomAccessibilityAction("Make crop larger") { onChange(CropMath.scale(current, 1f / 0.85f)); true },
+                    CustomAccessibilityAction("Move crop left") { onChange(CropMath.drag(current, CropHandle.Move, -0.05f, 0f, null)); true },
+                    CustomAccessibilityAction("Move crop right") { onChange(CropMath.drag(current, CropHandle.Move, 0.05f, 0f, null)); true },
+                    CustomAccessibilityAction("Move crop up") { onChange(CropMath.drag(current, CropHandle.Move, 0f, -0.05f, null)); true },
+                    CustomAccessibilityAction("Move crop down") { onChange(CropMath.drag(current, CropHandle.Move, 0f, 0.05f, null)); true },
+                )
+            }
             .pointerInput(Unit) {
                 var handle = CropHandle.None
                 detectDragGestures(

@@ -57,6 +57,7 @@ import dev.yuuge7.gallery.data.search.LabelIndexWorker
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import kotlinx.coroutines.flow.first
@@ -66,6 +67,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen() {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
+    val actions = LocalMediaActions.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -297,7 +299,9 @@ fun SettingsScreen() {
                 TextButton(onClick = {
                     turningOff = null
                     // App scope: the deletion must finish even if Settings is left right away.
-                    container.appScope.launch { turnOff(context, container, feature, delete = true) }
+                    container.appScope.launch {
+                        if (!turnOff(context, container, feature, delete = true)) actions.message(TURN_OFF_FAILED)
+                    }
                 }) { Text("Turn off and delete") }
             },
             dismissButton = {
@@ -305,7 +309,9 @@ fun SettingsScreen() {
                     TextButton(onClick = { turningOff = null }) { Text("Cancel") }
                     TextButton(onClick = {
                         turningOff = null
-                        container.appScope.launch { turnOff(context, container, feature, delete = false) }
+                        container.appScope.launch {
+                            if (!turnOff(context, container, feature, delete = false)) actions.message(TURN_OFF_FAILED)
+                        }
                     }) { Text("Turn off") }
                 }
             },
@@ -379,16 +385,19 @@ private enum class Feature { Labels, Faces }
  * Turns an on-device indexing feature off: saves the setting, stops its worker and, when asked,
  * deletes what it stored (the workers check the setting before every write, so none lands after it).
  */
-private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean) {
+private const val TURN_OFF_FAILED = "Couldn't save the setting. Nothing was changed; please try again."
+
+/** False when the setting couldn't be saved: then nothing was changed and the user is told. */
+private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean): Boolean {
     // Not saved (storage error): leave everything as it is rather than delete while still "on".
     if (feature == Feature.Faces) {
-        if (!container.settings.setFaceGrouping(false)) return
+        if (!container.settings.setFaceGrouping(false)) return false
         FaceIndexWorker.cancel(context)
     } else {
-        if (!container.settings.setLabelIndexing(false)) return
+        if (!container.settings.setLabelIndexing(false)) return false
         LabelIndexWorker.cancel(context)
     }
-    if (!delete) return
+    if (!delete) return true
     // The workers check the setting under the same lock the deletion takes, so once the "off" is
     // visible to them, nothing they are still finishing can be written after the wipe.
     container.settings.settings.first { if (feature == Feature.Faces) !it.faceGrouping else !it.labelIndexing }
@@ -399,6 +408,7 @@ private suspend fun turnOff(context: Context, container: AppContainer, feature: 
         // Words read from photos go too; places and duplicate fingerprints are kept.
         MediaInfoWorker.writeLock.withLock { container.library.dao.clearText() }
     }
+    return true
 }
 
 @Composable

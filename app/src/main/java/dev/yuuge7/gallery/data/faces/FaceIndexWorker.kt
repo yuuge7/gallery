@@ -16,6 +16,7 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import dev.yuuge7.gallery.GalleryApp
+import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.data.decodeBitmap
@@ -46,7 +47,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.faceDao()
-        val enabled = suspend { container.settings.loaded.first().faceGrouping }
+        val enabled = suspend { container.settings.fromDisk.first().faceGrouping }
         if (!enabled()) return Result.success()
         var detector: FaceDetector? = null
         var embedder: FaceEmbedder? = null
@@ -146,6 +147,8 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         try {
             val w = bitmap.width.toFloat()
             val h = bitmap.height.toFloat()
+            // ML Kit refuses images under 32 px a side, and no face that small could be recognized.
+            if (bitmap.width < ML_MIN_PX || bitmap.height < ML_MIN_PX) return emptyList()
             val faces = detector.process(InputImage.fromBitmap(bitmap, 0)).await()
                 .filter { it.boundingBox.width() >= MIN_FACE_PX && abs(it.headEulerAngleY) <= MAX_YAW }
                 .sortedByDescending { it.boundingBox.width() }

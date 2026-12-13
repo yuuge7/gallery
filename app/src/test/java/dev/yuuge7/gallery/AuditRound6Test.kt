@@ -47,9 +47,10 @@ class AuditRound6Test {
     fun mediaStoreLinksNeedTheSendersGrant() {
         assertFalse(senderMayRead("media", 0))
         assertTrue(senderMayRead("media", Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        // Other providers check access themselves.
-        assertTrue(senderMayRead("com.example.files", 0))
-        assertTrue(senderMayRead(null, 0))
+        // Other providers too: one that trusts Gallery itself would otherwise show its files to any sender.
+        assertFalse(senderMayRead("com.example.files", 0))
+        assertTrue(senderMayRead("com.example.files", Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        assertFalse(senderMayRead(null, 0))
     }
 
     @Test

@@ -22,8 +22,10 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# Read-only by default: the version and test jobs run the pull request's code. Only the release
+# job, which publishes, gets write access.
 permissions:
-  contents: write
+  contents: read
 
 # Hosted runners have little RAM (7 GB on private repos). With everything restored from the build
 # cache, lint (4 analyses), unit tests and R8 start at once; on top of a separate Kotlin daemon that
@@ -114,6 +116,8 @@ jobs:
 
   release:
     name: Build and release ${{ needs.version.outputs.tag }}
+    permissions:
+      contents: write
     needs: [version, instrumented]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest

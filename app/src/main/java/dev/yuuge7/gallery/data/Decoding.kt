@@ -29,3 +29,6 @@ suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
     addOnFailureListener { cont.resumeWithException(it) }
     addOnCanceledListener { cont.cancel() }
 }
+
+/** ML Kit's smallest input side: smaller images make it throw instead of finding nothing. */
+const val ML_MIN_PX = 32

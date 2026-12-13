@@ -22,6 +22,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaDetailsReader
+import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
@@ -44,7 +45,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (mediaAccess(applicationContext) != MediaAccess.Full) return Result.success()
         val container = (applicationContext as GalleryApp).container
         val dao = container.searchDb.libraryDao()
-        val readText = suspend { container.settings.loaded.first().labelIndexing }
+        val readText = suspend { container.settings.fromDisk.first().labelIndexing }
         val recognizer = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
         val places = container.placeNames()
         // Positions read while the place list couldn't be (or an older list): name them now.
@@ -186,6 +187,11 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val bitmap = runCatching {
             applicationContext.contentResolver.loadThumbnail(item.uri, Size(TEXT_PX, TEXT_PX), null)
         }.getOrNull() ?: return null
+        // ML Kit refuses images under 32 px a side; too small to hold readable text anyway.
+        if (bitmap.width < ML_MIN_PX || bitmap.height < ML_MIN_PX) {
+            bitmap.recycle()
+            return null
+        }
         return try {
             val result = recognizer.value.process(InputImage.fromBitmap(bitmap, 0)).await()
             TextCleaner.clean(result.textBlocks.joinToString("\n") { it.text })

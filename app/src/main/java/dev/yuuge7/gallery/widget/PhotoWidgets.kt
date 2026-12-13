@@ -93,6 +93,9 @@ object PhotoWidgets {
     private const val ROTATE_MS = 30 * 60 * 1000L
     private const val MAX_PX = 720
 
+    /** Photos tried per widget redraw when one can't be read. */
+    private const val MAX_ATTEMPTS = 4
+
     fun providers(context: Context) = listOf(
         ComponentName(context, MemoriesWidgetProvider::class.java),
         ComponentName(context, PeopleWidgetProvider::class.java),
@@ -172,36 +175,44 @@ object PhotoWidgets {
             show(context, manager, id, null, null, "This album was deleted. Tap to choose another", setup = true)
             return
         }
-        val pick = pick(context, id, config)
-        if (pick == null) {
-            val text = when (config.kind) {
-                WidgetKind.Memories -> "Your memories will show up here"
-                WidgetKind.People -> if (config.photos.isNotEmpty()) "The photos you picked are gone. Tap to pick others" else "No photos of this person yet"
-                WidgetKind.Album -> "This album is empty"
+        // A photo MediaStore still lists may be unreadable (gone, cloud-only): try a few others
+        // before giving up, so one bad file doesn't blank the widget for half an hour.
+        for (attempt in 0 until MAX_ATTEMPTS) {
+            val pick = pick(context, id, config, attempt)
+            if (pick == null) {
+                if (attempt > 0) break
+                val text = when (config.kind) {
+                    WidgetKind.Memories -> "Your memories will show up here"
+                    WidgetKind.People -> if (config.photos.isNotEmpty()) "The photos you picked are gone. Tap to pick others" else "No photos of this person yet"
+                    // A folder whose photos were all deleted or moved ends here too: offer another.
+                    WidgetKind.Album -> "This album is empty. Tap to choose another"
+                }
+                val setup = (config.kind == WidgetKind.People && config.photos.isNotEmpty()) || config.kind == WidgetKind.Album
+                show(context, manager, id, null, null, text, setup = setup)
+                return
             }
-            show(context, manager, id, null, null, text, setup = config.kind == WidgetKind.People && config.photos.isNotEmpty())
+            val bitmap = render(context, manager, id, pick.item, config.shape) ?: continue
+            show(context, manager, id, pick, bitmap, null, shape = config.shape)
             return
         }
-        val bitmap = render(context, manager, id, pick.item, config.shape)
-        if (bitmap == null) {
-            // The file is gone or unreadable though MediaStore still lists it: say so, never a blank frame.
-            show(context, manager, id, null, null, "Can't show this photo right now")
-            return
-        }
-        show(context, manager, id, pick, bitmap, null, shape = config.shape)
+        // Unreadable though MediaStore still lists it: say so, never a blank frame.
+        show(context, manager, id, null, null, "Can't show this photo right now")
     }
 
     private suspend fun albumExists(context: Context, albumId: Long): Boolean =
         (context.applicationContext as GalleryApp).container.library.dao.albums().any { it.id == albumId }
 
-    private suspend fun pick(context: Context, widgetId: Int, config: WidgetConfig): Pick? {
+    private suspend fun pick(context: Context, widgetId: Int, config: WidgetConfig, attempt: Int = 0): Pick? {
         val container = (context.applicationContext as GalleryApp).container
         val all = withTimeoutOrNull(15_000) { container.timeline.filterNotNull().first() } ?: return null
         val zone = ZoneId.systemDefault()
         val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
         fun date(item: MediaItem) = dateFormat.format(Instant.ofEpochMilli(item.dateTaken).atZone(zone))
         val slot = System.currentTimeMillis() / ROTATE_MS
-        fun <T> choose(list: List<T>): T = list[Random(slot * 7919 + widgetId).nextInt(list.size)]
+        // Same photo for the whole slot; a later [attempt] (the first one couldn't be shown) takes another.
+        val random = Random(slot * 7919 + widgetId)
+        repeat(attempt) { random.nextInt() }
+        fun <T> choose(list: List<T>): T = list[(random.nextInt(list.size) + attempt) % list.size]
 
         return when (config.kind) {
             WidgetKind.Memories -> {

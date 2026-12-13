@@ -61,6 +61,11 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             if (items.isEmpty()) return fail(target, "Nothing to archive")
             startForeground(name, 0)
             val written = write(target, items, name)
+            // Every item unreadable: an empty zip is no success.
+            if (written == 0) {
+                deletePartial(target)
+                return fail(target, if (items.size == 1) "Couldn't read this item" else "Couldn't read any of these items")
+            }
             notifyDone(name, written, items.size)
             return Result.success(workDataOf(KEY_WRITTEN to written, KEY_COUNT to items.size))
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -70,6 +75,11 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             if (!isStopped || cancelledByUser()) deletePartial(target)
             else keepIds = true
             throw e
+        } catch (e: SourceReadException) {
+            // A photo that stopped being readable part way (removed card, deleted meanwhile): its entry
+            // is half written, so the zip can't be finished. Not a free-space problem.
+            Log.w(TAG, "Archive failed reading ${e.itemName}", e)
+            return fail(target, "Couldn't read ${e.itemName}. The zip wasn't finished.")
         } catch (e: Exception) {
             Log.w(TAG, "Archive failed", e)
             return fail(target, if (e is java.io.IOException) "Couldn't write the zip file. Is there enough free space?" else "Couldn't create the zip file")
@@ -101,7 +111,9 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             items.forEachIndexed { i, item ->
                 if (isStopped) throw kotlinx.coroutines.CancellationException("Stopped")
                 val input = try {
-                    resolver.openInputStream(item.uri)
+                    // With location access the full file, place included, like a copy to a folder.
+                    runCatching { resolver.openInputStream(Originals.uri(applicationContext, item)) }.getOrNull()
+                        ?: resolver.openInputStream(item.uri)
                 } catch (e: Exception) {
                     Log.w(TAG, "Skipping ${item.id}", e)
                     null
@@ -112,7 +124,11 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                     input.use {
                         while (true) {
                             if (isStopped) throw kotlinx.coroutines.CancellationException("Stopped")
-                            val n = it.read(buffer)
+                            val n = try {
+                                it.read(buffer)
+                            } catch (e: java.io.IOException) {
+                                throw SourceReadException(item.displayName, e)
+                            }
                             if (n < 0) break
                             zip.write(buffer, 0, n)
                             copiedBytes += n
@@ -271,3 +287,6 @@ object ArchiveNames {
         }
     }
 }
+
+/** Reading a source file failed (not writing the zip). */
+private class SourceReadException(val itemName: String, cause: Throwable) : java.io.IOException(cause)

@@ -12,6 +12,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,7 +53,7 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
         return null
     }
     if (!senderMayRead(uri.authority, intent.flags)) {
-        Log.w(TAG, "Refusing to open a MediaStore link sent without a read grant")
+        Log.w(TAG, "Refusing to open a link sent without a read grant")
         return null
     }
     val resolver = context.contentResolver
@@ -61,6 +62,7 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
 
     var width = 0
     var height = 0
+    var orientation = 0
     val readable = runCatching {
         if (isVideo) {
             resolver.openFileDescriptor(uri, "r")!!.close()
@@ -72,6 +74,11 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
                 height = opts.outHeight
             }
             check(width > 0 && height > 0) { "Not a decodable image" }
+            // A portrait photo stored sideways (EXIF Orientation 6/8): the viewer's zoom and pan
+            // bounds use the shown shape, not the stored one.
+            orientation = runCatching {
+                resolver.openInputStream(uri)?.use { ExifInterface(it).rotationDegrees } ?: 0
+            }.getOrDefault(0)
         }
     }.onFailure { Log.w(TAG, "Can't read $uri", it) }.isSuccess
     if (!readable) return null
@@ -97,7 +104,7 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
         size = size,
         width = width,
         height = height,
-        orientation = 0,
+        orientation = orientation,
         durationMs = 0,
         bucketId = -1,
         bucketName = "",
@@ -134,12 +141,12 @@ internal fun acceptsUri(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEM
  * Whether the sender of a link from [authority] showed that it may read it. Gallery can read every
  * MediaStore photo itself, so without this check any app, even one with no permissions at all, could
  * have Gallery show any photo in the library with its place and name. Android lets an app grant
- * read access ([Intent.FLAG_GRANT_READ_URI_PERMISSION]) only to a link it can read itself, so for
- * MediaStore links that flag is required. Other providers grant access themselves: without a grant
- * Gallery can't read their links anyway.
+ * read access ([Intent.FLAG_GRANT_READ_URI_PERMISSION]) only to a link it can read itself, so the
+ * flag is required for every link: another provider that lets Gallery in (because of its media
+ * permissions, or by package) would otherwise show its files to any app, and Share would pass them on.
+ * Apps share their own files through a FileProvider, which always needs the grant anyway.
  *
- * An authority may carry a user prefix ("0@media"): Android strips it and still routes the link to
- * MediaStore, so the prefix is ignored here too. Otherwise "content://0@media/..." would skip the check.
+ * An authority may carry a user prefix ("0@media"); the check doesn't depend on the authority.
  */
 internal fun senderMayRead(authority: String?, flags: Int): Boolean =
-    authority?.substringAfterLast('@') != MediaStore.AUTHORITY || flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
+    authority != null && flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0

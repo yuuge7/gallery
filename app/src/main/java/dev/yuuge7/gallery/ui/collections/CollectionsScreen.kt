@@ -165,12 +165,13 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
 @Composable
 private fun NewAlbumDialog(onDismiss: () -> Unit, onCreated: (Long, String) -> Unit) {
     val container = LocalAppContainer.current
+    val albums by container.library.albums.collectAsStateWithLifecycle()
     TextInputDialog(
         title = "New album",
         initial = "",
         confirm = "Create",
         onDismiss = onDismiss,
-        error = ::albumNameError,
+        error = { albumNameError(it, albums.map { a -> a.name }) },
         onConfirm = { name ->
             onDismiss()
             container.appScope.launch {

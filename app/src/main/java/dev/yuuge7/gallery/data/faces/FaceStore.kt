@@ -376,10 +376,20 @@ abstract class FaceDao {
         }
     }
 
+    /**
+     * "Not this person" answers that the faces of [personId] themselves contradict: after the user
+     * merges B into A, a face of A once rejected from B would be rejected from A, its own person,
+     * and the next regroup would pull it out.
+     */
+    @Query("DELETE FROM face_rejections WHERE personId = :personId AND faceId IN (SELECT id FROM faces WHERE personId = :personId)")
+    protected abstract suspend fun deleteSelfRejections(personId: Long)
+
     @Transaction
     open suspend fun merge(from: Long, into: Long) {
         moveFaces(from, into)
         moveRejections(from, into)
+        // The user says they are one person: answers that kept them apart no longer hold.
+        deleteSelfRejections(into)
         deletePerson(from)
     }
 

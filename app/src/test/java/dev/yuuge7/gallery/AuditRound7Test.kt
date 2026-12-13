@@ -22,9 +22,9 @@ class AuditRound7Test {
         assertFalse(senderMayRead("0@media", 0))
         assertFalse(senderMayRead("10@media", 0))
         assertTrue(senderMayRead("0@media", Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        // Other providers, with or without a prefix, check access themselves.
-        assertTrue(senderMayRead("0@com.example.files", 0))
-        assertTrue(senderMayRead("media.example", 0))
+        // Other providers, with or without a prefix, need the grant as well.
+        assertFalse(senderMayRead("0@com.example.files", 0))
+        assertFalse(senderMayRead("media.example", 0))
     }
 
     private fun ms(y: Int, mo: Int, d: Int, h: Int, mi: Int, s: Int = 0) =

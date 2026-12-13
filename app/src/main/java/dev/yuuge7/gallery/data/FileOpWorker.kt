@@ -72,6 +72,14 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             // even when the work is being cancelled right now.
             suspend fun record(id: Long, success: Boolean, created: Long?) {
                 doneFile.appendText(DoneLog.line(id, success, created))
+                // Moved as a copy (into Download/): the photo has a new id. Its albums and "not
+                // duplicates" answers follow it, before the old id is forgotten as deleted.
+                if (success && created != null) {
+                    withContext(NonCancellable) {
+                        runCatching { container.library.replaced(id, created) }
+                            .onFailure { Log.w(TAG, "Couldn't carry albums over to $created", it) }
+                    }
+                }
                 finished += id
                 done++
                 if (success) ok++
@@ -116,7 +124,10 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "File operation failed", e)
-            return Result.failure(workDataOf(KEY_ERROR to if (move) "Couldn't move the items" else "Couldn't copy the items"))
+            // Say how far it got, so a retry of the whole selection isn't a surprise double copy.
+            val message = failedMessage(move, ok, total)
+            notifyFailed(folder, message)
+            return Result.failure(workDataOf(KEY_ERROR to message, KEY_OK to ok, KEY_COUNT to total))
         } finally {
             if (!keepFiles) {
                 idsFile.delete()
@@ -167,6 +178,18 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val notification = NotificationCompat.Builder(applicationContext, ensureChannel(applicationContext))
             .setSmallIcon(R.drawable.ic_stat_folder)
             .setContentTitle(stoppedMessage(move, ok, total))
+            .setContentText(folder)
+            .setAutoCancel(true)
+            .build()
+        @Suppress("MissingPermission") // checked by canNotify
+        NotificationManagerCompat.from(applicationContext).notify(doneId, notification)
+    }
+
+    private fun notifyFailed(folder: String, message: String) {
+        if (appVisible() || !ArchiveWorker.canNotify(applicationContext)) return
+        val notification = NotificationCompat.Builder(applicationContext, ensureChannel(applicationContext))
+            .setSmallIcon(R.drawable.ic_stat_folder)
+            .setContentTitle(message)
             .setContentText(folder)
             .setAutoCancel(true)
             .build()
@@ -248,6 +271,17 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val count = withTimeoutOrNull(3_000) { stopped.map { it[id] }.filterNotNull().first() }
             stopped.update { it - id }
             return count
+        }
+
+        /** "Couldn't copy the items" / "Something went wrong after 40 of 100 items were copied" */
+        fun failedMessage(move: Boolean, ok: Int, total: Int): String {
+            val verb = if (move) "move" else "copy"
+            val past = if (move) "moved" else "copied"
+            return when {
+                ok <= 0 -> "Couldn't $verb the items"
+                ok >= total -> "${past.replaceFirstChar { it.uppercase() }} $ok of $total items"
+                else -> "Something went wrong after $ok of $total items were $past. The rest weren't $past."
+            }
         }
 
         /** "Copy stopped. 100 of 300 items copied" */

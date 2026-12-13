@@ -43,6 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -121,6 +124,14 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // Tapping the sides isn't reachable with TalkBack or switch access: same moves as actions.
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Next photo") { show(index + 1); true },
+                    CustomAccessibilityAction("Previous photo") { show(index - 1); true },
+                    CustomAccessibilityAction(if (paused) "Resume" else "Pause") { paused = !paused; true },
+                )
+            }
             .graphicsLayer {
                 translationY = dragY
                 val s = 1f - (dragY / size.height).coerceIn(0f, 0.3f)

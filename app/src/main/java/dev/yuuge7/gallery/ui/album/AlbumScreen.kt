@@ -10,6 +10,7 @@ import dev.yuuge7.gallery.data.AlbumSort
 import dev.yuuge7.gallery.data.KindFilter
 import dev.yuuge7.gallery.data.sortedFor
 import dev.yuuge7.gallery.ui.albums.albumNameError
+import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import kotlinx.coroutines.flow.map
 import androidx.activity.compose.BackHandler
@@ -94,6 +95,7 @@ fun AlbumScreen(source: MediaSource) {
     val title = (source as? MediaSource.UserAlbum)?.let { s -> userAlbums.firstOrNull { it.id == s.albumId }?.name } ?: source.title
 
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
+    PruneSelection(list, selection) { selection = it }
 
     val grouping = when {
         sort == AlbumSort.Name || sort == AlbumSort.Largest -> Grouping.None
@@ -247,7 +249,8 @@ fun AlbumScreen(source: MediaSource) {
             initial = title,
             confirm = "Rename",
             onDismiss = { renaming = false },
-            error = ::albumNameError,
+            // Its own name is fine (only the case changes, say); another album's isn't.
+            error = { albumNameError(it, userAlbums.filter { a -> a.id != source.albumId }.map { a -> a.name }) },
             onConfirm = { name ->
                 renaming = false
                 container.appScope.launch { container.library.rename(source.albumId, name) }
@@ -284,6 +287,7 @@ fun TrashScreen() {
     val gridState = rememberLazyGridState()
     val list = items
     BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
+    PruneSelection(list, selection) { selection = it }
 
     Scaffold(
         topBar = {

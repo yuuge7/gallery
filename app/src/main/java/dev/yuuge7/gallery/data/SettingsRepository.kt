@@ -17,6 +17,7 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -74,17 +75,24 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         val motionAutoplay = booleanPreferencesKey("motion_autoplay")
     }
 
-    /** Null until the stored settings are read for the first time. */
-    private val stored: StateFlow<Settings?> = context.dataStore.data
+    /** Settings, and whether they were really read (false: defaults shown after a read failure). */
+    private class Read(val settings: Settings, val fromDisk: Boolean)
+
+    private val read: StateFlow<Read?> = context.dataStore.data
+        .map { Read(it.toSettings(), fromDisk = true) }
         // Any other read failure (I/O) shows defaults at once, because the UI waits for a first value,
         // then keeps retrying: a flow ended by `catch` would ignore every later change until restart.
         .retryWhen { e, attempt ->
             Log.w("Settings", "Couldn't read settings (attempt ${attempt + 1})", e)
-            if (attempt == 0L) emit(emptyPreferences())
+            if (attempt == 0L) emit(Read(emptyPreferences().toSettings(), fromDisk = false))
             delay((1_000L shl attempt.coerceAtMost(5).toInt()))
             true
         }
-        .map { it.toSettings() }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Null until the stored settings are read for the first time. */
+    private val stored: StateFlow<Settings?> = read
+        .map { it?.settings }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Current settings; defaults until [ready]. */
@@ -99,6 +107,12 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
 
     /** Settings as stored, without the placeholder defaults emitted before the first read. */
     val loaded: Flow<Settings> = stored.filterNotNull()
+
+    /**
+     * Only settings really read from disk, never the defaults shown after a read failure. Background
+     * work that a setting turns off waits for these: indexing switched off must not run on a hiccup.
+     */
+    val fromDisk: Flow<Settings> = read.filterNotNull().filter { it.fromDisk }.map { it.settings }
 
     private fun Preferences.toSettings() = Settings(
         theme = this[Keys.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.System,

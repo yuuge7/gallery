@@ -83,7 +83,14 @@ private const val MIN_CLIP_MS = 500L
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoEditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
+fun VideoEditorScreen(
+    item: MediaItem,
+    /** Trim and mute chosen before Android ended the process ([VideoDraft]); null for a fresh start. */
+    draft: String? = null,
+    /** The current choices, each time they change, for the app to keep if the process is ended. */
+    onDraft: (String) -> Unit = {},
+    onClose: (savedId: Long?) -> Unit,
+) {
     val context = LocalContext.current
     val container = LocalAppContainer.current
     val actions = LocalMediaActions.current
@@ -96,9 +103,11 @@ fun VideoEditorScreen(item: MediaItem, onClose: (savedId: Long?) -> Unit) {
         }
     }
     var duration by remember { mutableLongStateOf(item.durationMs.coerceAtLeast(0)) }
-    var start by remember { mutableFloatStateOf(0f) }
-    var end by remember { mutableFloatStateOf(1f) }
-    var mute by remember { mutableStateOf(false) }
+    val restored = remember { VideoDraft.decode(draft) }
+    var start by remember { mutableFloatStateOf(restored?.start ?: 0f) }
+    var end by remember { mutableFloatStateOf(restored?.end ?: 1f) }
+    var mute by remember { mutableStateOf(restored?.mute ?: false) }
+    LaunchedEffect(start, end, mute) { onDraft(VideoDraft(start, end, mute).encode()) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var progress by remember { mutableStateOf<Float?>(null) }
@@ -342,5 +351,21 @@ private suspend fun export(
         }
     } finally {
         scope.cancel()
+    }
+}
+
+/** What the video editor keeps across process death: the trim range (fractions) and mute. */
+internal data class VideoDraft(val start: Float, val end: Float, val mute: Boolean) {
+    fun encode(): String = "$start,$end,${if (mute) 1 else 0}"
+
+    companion object {
+        fun decode(value: String?): VideoDraft? {
+            val p = value?.split(',') ?: return null
+            if (p.size != 3) return null
+            val start = p[0].toFloatOrNull() ?: return null
+            val end = p[1].toFloatOrNull() ?: return null
+            if (!(start >= 0f && end <= 1f && start < end)) return null
+            return VideoDraft(start, end, p[2] == "1")
+        }
     }
 }

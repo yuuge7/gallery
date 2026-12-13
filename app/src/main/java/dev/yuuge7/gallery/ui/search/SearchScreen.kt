@@ -67,6 +67,7 @@ import dev.yuuge7.gallery.data.search.SearchMatcher
 import dev.yuuge7.gallery.data.search.Thing
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -101,6 +102,8 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     // Results also feed the viewer, so it can page through them.
     val results = remember { MutableStateFlow<List<MediaItem>?>(null) }
     val resultList by results.collectAsStateWithLifecycle()
+    // No results ("No matches", or the query cleared) must not leave a selection behind.
+    PruneSelection(if (query.isBlank()) emptyList() else resultList, selection) { selection = it }
     LaunchedEffect(query, items, labels, names, extra, matcher) {
         if (query.isBlank()) {
             results.value = null

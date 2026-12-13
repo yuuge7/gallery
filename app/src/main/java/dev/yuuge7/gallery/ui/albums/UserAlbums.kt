@@ -46,8 +46,10 @@ import kotlinx.coroutines.launch
 /** Longest album name accepted; it is only a label in the app's database. */
 const val MAX_ALBUM_NAME = 80
 
-fun albumNameError(name: String): String? = when {
+fun albumNameError(name: String, taken: Collection<String> = emptyList()): String? = when {
     name.trim().length > MAX_ALBUM_NAME -> "Use at most $MAX_ALBUM_NAME characters"
+    // Two albums with one name look the same everywhere they are listed.
+    taken.any { it.trim().equals(name.trim(), ignoreCase = true) } -> "You already have an album with this name"
     else -> null
 }
 
@@ -94,7 +96,7 @@ fun AlbumPickerSheet(items: List<MediaItem>, onDismiss: () -> Unit, onDone: () -
             initial = "",
             confirm = "Create",
             onDismiss = { creating = false },
-            error = ::albumNameError,
+            error = { albumNameError(it, albums.map { a -> a.name }) },
             onConfirm = { name ->
                 creating = false
                 onDismiss()

@@ -145,9 +145,28 @@ abstract class LibraryDao {
     @Query("DELETE FROM user_album_items WHERE albumId = :albumId AND mediaId IN (:ids)")
     abstract suspend fun removeItems(albumId: Long, ids: List<Long>)
 
-    /** A photo moved as a copy (new id) stays in its albums. */
     @Query("UPDATE OR IGNORE user_album_items SET mediaId = :to WHERE mediaId = :from")
-    abstract suspend fun replaceMedia(from: Long, to: Long)
+    protected abstract suspend fun replaceAlbumMedia(from: Long, to: Long)
+
+    @Query("SELECT * FROM not_duplicates WHERE a = :id OR b = :id")
+    protected abstract suspend fun notDuplicatesOf(id: Long): List<NotDuplicateEntity>
+
+    /**
+     * A photo moved as a copy (new id) stays in its albums and keeps its "not duplicates" answers.
+     * Rows still on the old id afterwards (already there under the new one) go when it is forgotten.
+     */
+    @Transaction
+    open suspend fun replaceMedia(from: Long, to: Long) {
+        replaceAlbumMedia(from, to)
+        val pairs = notDuplicatesOf(from)
+        if (pairs.isEmpty()) return
+        val moved = pairs.mapNotNull { p ->
+            val other = if (p.a == from) p.b else p.a
+            if (other == to) null else NotDuplicateEntity(minOf(other, to), maxOf(other, to))
+        }
+        removeNotDuplicates(pairs)
+        addNotDuplicates(moved)
+    }
 
     // ---- Not duplicates ----
 
