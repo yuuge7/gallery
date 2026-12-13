@@ -3,6 +3,7 @@ package dev.yuuge7.gallery.ui.viewer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -77,7 +78,11 @@ class ZoomState {
         offset = Offset.Zero
     }
 
-    private suspend fun animateTo(targetScale: Float, targetOffset: Offset) {
+    // A new animation (a quick second double-tap) cancels the running one instead of both
+    // writing scale and offset every frame.
+    private val animation = MutatorMutex()
+
+    private suspend fun animateTo(targetScale: Float, targetOffset: Offset) = animation.mutate {
         val s0 = scale
         val o0 = offset
         val anim = Animatable(0f)

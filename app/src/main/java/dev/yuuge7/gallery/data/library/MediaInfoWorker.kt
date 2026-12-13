@@ -52,7 +52,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (places != null) {
             val unnamed = dao.allInfo().filter { it.latitude != null && it.longitude != null && it.place == null }
             val named = unnamed.mapNotNull { row -> places.nearest(row.latitude!!, row.longitude!!)?.let { row.copy(place = it) } }
-            if (named.isNotEmpty()) writeLock.withLock { dao.putInfo(named) }
+            if (named.isNotEmpty()) writeLock.withLock { dao.putInfo(withoutTextUnlessOn(named, readText())) }
         }
         try {
             repeat(MAX_PASSES) {
@@ -75,6 +75,10 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         return Result.success()
     }
 
+    /** [rows] as they may be written: without their words when reading text is [on] no longer. */
+    private fun withoutTextUnlessOn(rows: List<MediaInfoEntity>, on: Boolean): List<MediaInfoEntity> =
+        if (on) rows else rows.map { if (it.text == null && !it.textScanned) it else it.copy(text = null, textScanned = false) }
+
     /** False when stopped part way. */
     private suspend fun scan(
         todo: List<MediaItem>,
@@ -90,7 +94,9 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         suspend fun flush() {
             if (batch.isEmpty() && colors.isEmpty()) return
             writeLock.withLock {
-                if (batch.isNotEmpty()) dao.putInfo(batch.toList())
+                // Words read before "Search by what's in photos" went off (and were deleted) must not
+                // be written back after the wipe: the setting is checked under the wipe's lock.
+                if (batch.isNotEmpty()) dao.putInfo(withoutTextUnlessOn(batch.toList(), readText()))
                 colors.forEach { (id, version, color) -> dao.setColor(id, version, color) }
             }
             batch.clear()

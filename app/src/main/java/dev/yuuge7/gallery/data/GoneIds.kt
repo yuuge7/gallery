@@ -7,9 +7,9 @@ package dev.yuuge7.gallery.data
 object GoneIds {
     /**
      * Ids of [known] that are neither [live] nor in the trash. [trashed] is read only when something
-     * is missing; null means the query failed, and then nothing counts as gone. An empty library
-     * (nothing live, nothing in the trash) counts only when [fullyReadable] says storage is mounted
-     * and access is full: otherwise an unmounted volume or lost access would look like "all deleted".
+     * is missing; null means the query failed, and then nothing counts as gone. Nothing counts as gone
+     * unless [fullyReadable] says storage is mounted and access is full: otherwise an unmounted volume
+     * or access cut down to "selected photos" would make every photo it hides look deleted.
      */
     suspend fun find(
         known: Collection<Long>,
@@ -19,8 +19,8 @@ object GoneIds {
     ): List<Long> {
         val missing = known.filter { it !in live }
         if (missing.isEmpty()) return emptyList()
+        if (!fullyReadable()) return emptyList()
         val inTrash = trashed() ?: return emptyList()
-        if (live.isEmpty() && inTrash.isEmpty() && !fullyReadable()) return emptyList()
         return missing.filter { it !in inTrash }
     }
 }

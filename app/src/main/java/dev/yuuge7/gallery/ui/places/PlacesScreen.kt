@@ -30,7 +30,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +42,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -60,8 +63,13 @@ fun PlacesScreen() {
     val context = LocalContext.current
     val places by container.library.places.collectAsStateWithLifecycle()
     val progress = rememberInfoProgress()
-    val canReadLocation = remember {
+    fun locationReadable() =
         context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+    var canReadLocation by remember { mutableStateOf(locationReadable()) }
+    // Allowed in system settings and back: the screen must stop saying it isn't.
+    LifecycleResumeEffect(Unit) {
+        canReadLocation = locationReadable()
+        onPauseOrDispose { }
     }
 
     Scaffold(

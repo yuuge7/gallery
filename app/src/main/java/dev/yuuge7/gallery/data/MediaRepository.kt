@@ -89,16 +89,21 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         var found = false
         for (item in undated) {
             currentCoroutineContext().ensureActive()
-            val time = runCatching {
-                resolver.openInputStream(item.uri)?.use { stream ->
-                    val exif = ExifInterface(stream)
+            val read = runCatching {
+                val stream = resolver.openInputStream(item.uri) ?: error("No stream for ${item.id}")
+                stream.use {
+                    val exif = ExifInterface(it)
                     CaptureExif.captureTime(
                         exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
                         exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL),
                         zone,
                     )
                 }
-            }.getOrNull() ?: 0L
+            }
+            // A read that failed (file busy, provider hiccup) is tried again next time; only a file
+            // that was read and has no date is remembered as such.
+            if (read.isFailure) continue
+            val time = read.getOrNull() ?: 0L
             exifDates[item.id] = ExifDate(item.dateModified, time)
             if (time > 0) found = true
         }
@@ -235,9 +240,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     /**
      * Which of [known] ids (rows an index holds) are really gone from the device, given the [live]
      * library. Items in the trash are not gone: restoring one must find its labels and people again.
-     * A failed query reports nothing gone. An empty library (nothing live, nothing in the trash)
-     * counts only while storage is mounted and access is full: then everything really was deleted and
-     * its labels and faces must go too. Otherwise (storage not ready, access lost) the index is kept.
+     * A failed query reports nothing gone, and so does any check while storage isn't mounted or access
+     * isn't full (storage not ready, access lost or cut down to selected photos): the index is kept.
      */
     suspend fun goneIds(known: Collection<Long>, live: Collection<MediaItem>): List<Long> =
         GoneIds.find(

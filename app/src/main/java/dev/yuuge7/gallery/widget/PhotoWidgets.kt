@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -261,8 +262,15 @@ object PhotoWidgets {
     private fun render(context: Context, manager: AppWidgetManager, id: Int, item: MediaItem, shape: WidgetShape): Bitmap? {
         val options = manager.getAppWidgetOptions(id)
         val density = context.resources.displayMetrics.density
-        val wDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 160).coerceAtLeast(60)
-        val hDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160).coerceAtLeast(60)
+        // The launcher shows a widget at min width × max height in portrait, max width × min height
+        // in landscape.
+        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val wDp = options.getInt(
+            if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 160,
+        ).coerceAtLeast(60)
+        val hDp = options.getInt(
+            if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160,
+        ).coerceAtLeast(60)
         var w = (wDp * density).toInt()
         var h = (hDp * density).toInt()
         if (shape != WidgetShape.Rounded) {

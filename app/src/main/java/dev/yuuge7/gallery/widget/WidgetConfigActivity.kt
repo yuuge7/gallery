@@ -152,7 +152,9 @@ private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -
     val picked = if (links == null || media == null) photos else candidates.mapTo(HashSet()) { it.id }.let { ids -> photos.filterTo(HashSet()) { it in ids } }
     val ready = when (kind) {
         WidgetKind.Memories -> true
-        WidgetKind.People -> people.isNotEmpty() && (!onlyPicked || picked.isNotEmpty())
+        // "Only photos I pick" saves once the lists are read: before that, picks of people just
+        // unchecked would still be in [picked].
+        WidgetKind.People -> people.isNotEmpty() && (!onlyPicked || (links != null && media != null && picked.isNotEmpty()))
         WidgetKind.Album -> source != null
     }
     Scaffold(

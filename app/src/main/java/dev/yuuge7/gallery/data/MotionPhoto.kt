@@ -143,10 +143,13 @@ object MotionPhoto {
                         return@withContext null
                     }
                     // Old versions of this photo's video are of no use any more.
-                    dir.listFiles { f -> f.name.startsWith("${item.id}-") && f != out }?.forEach { it.delete() }
+                    // Temporary files are left alone: one may be another call's write of this video.
+                    dir.listFiles { f -> f.name.startsWith("${item.id}-") && f != out && !f.name.endsWith(".tmp") }
+                        ?.forEach { it.delete() }
                     // Written under a temporary name: a kill mid-write must not leave a cut-off video
-                    // that the check above would serve from then on.
-                    val tmp = File(dir, out.name + ".tmp")
+                    // that the check above would serve from then on. Unique, so two calls for the same
+                    // photo (the viewer and a neighbour page) don't truncate each other's copy.
+                    val tmp = File(dir, "${out.name}.${System.nanoTime()}.tmp")
                     tmp.outputStream().channel.use { dst ->
                         var at = start
                         while (at < size) {
@@ -158,7 +161,7 @@ object MotionPhoto {
                     }
                     if (!tmp.renameTo(out)) {
                         tmp.delete()
-                        return@withContext null
+                        if (!(out.isFile && out.length() > 0)) return@withContext null
                     }
                 }
             }

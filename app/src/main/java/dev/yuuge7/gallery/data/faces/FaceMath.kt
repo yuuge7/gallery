@@ -121,7 +121,8 @@ object FaceQuality {
             n++
         }
         val mean = sum / n
-        return (sumSq / n - mean * mean).toFloat()
+        // Rounding can take a flat image's variance a hair below 0, which would read as "unknown".
+        return (sumSq / n - mean * mean).toFloat().coerceAtLeast(0f)
     }
 }
 
@@ -251,6 +252,58 @@ object FaceGrouping {
      * below (one pair of strangers in 100,000 reaches 0.40).
      */
     const val REPEAT = 0.85f
+
+    /** Most grouping candidates kept per face when grouping from scratch (see [groupAll]). */
+    internal const val MAX_LINKS = 128
+
+    /** The [capacity] highest-scoring links offered, as a min-heap on score (lowest at 0). */
+    internal class TopLinks(private val capacity: Int) {
+        var score = FloatArray(minOf(8, capacity))
+        var index = IntArray(score.size)
+        var size = 0
+            private set
+
+        fun offer(s: Float, j: Int) {
+            if (size < capacity) {
+                if (size == score.size) {
+                    val grown = minOf(capacity, size * 2)
+                    score = score.copyOf(grown)
+                    index = index.copyOf(grown)
+                }
+                score[size] = s
+                index[size] = j
+                var c = size++
+                while (c > 0) {
+                    val p = (c - 1) / 2
+                    if (score[p] <= score[c]) break
+                    swap(p, c)
+                    c = p
+                }
+            } else if (s > score[0]) {
+                score[0] = s
+                index[0] = j
+                var p = 0
+                while (true) {
+                    val l = 2 * p + 1
+                    if (l >= size) break
+                    val c = if (l + 1 < size && score[l + 1] < score[l]) l + 1 else l
+                    if (score[p] <= score[c]) break
+                    swap(p, c)
+                    p = c
+                }
+            }
+        }
+
+        fun has(j: Int): Boolean {
+            for (k in 0 until size) if (index[k] == j) return true
+            return false
+        }
+
+        private fun swap(a: Int, b: Int) {
+            val s = score[a]; score[a] = score[b]; score[b] = s
+            val i = index[a]; index[a] = index[b]; index[b] = i
+        }
+    }
 
     fun isRepeat(a: FaceVec, b: FaceVec): Boolean = Embeddings.cosine(a.embedding, b.embedding) >= REPEAT
 
@@ -413,16 +466,30 @@ object FaceGrouping {
         for (i in 0 until n) {
             groups[i] = Group(-(i + 1L), false, faces[i].embedding.size).apply { add(faces[i]) }
         }
+        // Each face keeps only its [MAX_LINKS] closest candidates: one person in thousands of photos
+        // would otherwise make millions of pairs (and run out of memory). The pairs dropped are that
+        // person's weakest; the group still meets them through the links its members keep.
+        val links = Array(n) { TopLinks(MAX_LINKS) }
         for (i in 0 until n) {
             val ei = faces[i].embedding
             for (j in i + 1 until n) {
                 val s = Embeddings.cosine(ei, faces[j].embedding)
                 if (faces[i].mediaId == faces[j].mediaId && s < REPEAT) continue
                 if (s >= params.mergeFloor) {
-                    neighbors[i] += j
-                    neighbors[j] += i
-                    heap += Entry(s, i, j, 0, 0)
+                    links[i].offer(s, j)
+                    links[j].offer(s, i)
                 }
+            }
+        }
+        for (i in 0 until n) {
+            val li = links[i]
+            for (k in 0 until li.size) {
+                val j = li.index[k]
+                // A pair both faces kept is added once, by the lower index.
+                if (j < i && links[j].has(i)) continue
+                neighbors[i] += j
+                neighbors[j] += i
+                heap += Entry(li.score[k], minOf(i, j), maxOf(i, j), 0, 0)
             }
         }
         while (heap.isNotEmpty()) {

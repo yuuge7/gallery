@@ -44,6 +44,18 @@ class ExternalViewerActivity : ComponentActivity() {
 
 private const val TAG = "ExternalViewer"
 
+/**
+ * The type to treat a VIEW link as. Senders often pass a wildcard (any image type, for a video) or a
+ * generic type, so a concrete image or video type wins, the provider's (it knows the file) first.
+ */
+internal fun externalMime(intentType: String?, providerType: String?): String {
+    fun String.concreteMedia() = (startsWith("image/") || startsWith("video/")) && !endsWith("/*")
+    return providerType?.takeIf { it.concreteMedia() }
+        ?: intentType?.takeIf { it.concreteMedia() }
+        ?: listOfNotNull(providerType, intentType).firstOrNull { it.startsWith("image/") || it.startsWith("video/") }
+        ?: "image/*"
+}
+
 /** The item behind a VIEW intent, or null when there is none or it can't be read. */
 internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
     if (intent?.action != Intent.ACTION_VIEW) return null
@@ -57,7 +69,7 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
         return null
     }
     val resolver = context.contentResolver
-    val mime = intent.type ?: runCatching { resolver.getType(uri) }.getOrNull() ?: "image/*"
+    val mime = externalMime(intent.type, runCatching { resolver.getType(uri) }.getOrNull())
     val isVideo = mime.startsWith("video")
 
     var width = 0

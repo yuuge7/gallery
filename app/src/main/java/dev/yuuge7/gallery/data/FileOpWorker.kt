@@ -101,6 +101,11 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 }
             }
 
+            // Selected items no longer in the library (trashed or deleted since): failed, but counted,
+            // so the progress reaches its total.
+            ids.filter { it !in finished && it !in byId }.forEach { id ->
+                withContext(Dispatchers.IO) { record(id, false, null) }
+            }
             val todo = ids.filter { it !in finished }.mapNotNull(byId::get)
             if (todo.isNotEmpty()) {
                 startForeground(move, folder, done, total)

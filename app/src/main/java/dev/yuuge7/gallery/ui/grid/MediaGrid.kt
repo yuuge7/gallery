@@ -285,6 +285,8 @@ fun MediaGrid(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        // All fingers up: a drag selection that was cut short (list changed) is over too.
+                        dragSelecting[0] = false
                     }
                 }
                 .pointerInput(timeline) {
@@ -354,8 +356,14 @@ fun MediaGrid(
                             },
                         )
                     } finally {
-                        // Restarted for a new list mid-drag: this drag's range no longer applies.
+                        // Restarted for a new list mid-drag: this drag's range no longer applies, and
+                        // the detector calls neither onDragEnd nor onDragCancel when it is cancelled,
+                        // so the grid would stay unscrollable (and auto-scrolling) with no finger down.
+                        // dragSelecting stays until that finger lifts (cleared below), so the lift
+                        // isn't taken as a tap on the cell under it.
                         extendDrag[0] = null
+                        scrollPaused = false
+                        autoScroll = 0f
                     }
                 },
         ) {

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,44 +78,48 @@ fun mediaPermissions(): Array<String> = when {
 fun PermissionScreen(askedBefore: Boolean, blocked: Boolean, onRequest: () -> Unit) {
     val context = LocalContext.current
     val openSettings = { openAppSettings(context) }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .systemBarsPadding()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            Icons.Outlined.PhotoLibrary,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(96.dp),
-        )
-        Spacer(Modifier.height(24.dp))
-        Text("Your photos, on your device", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(12.dp))
-        Text(
+    // Shown before any Scaffold: without a Surface the text would get the default content color,
+    // black, which is unreadable on the dark theme's background.
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Outlined.PhotoLibrary,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(96.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+            Text("Your photos, on your device", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                if (blocked) {
+                    "Access to photos and videos is turned off. Open app settings, tap Permissions, " +
+                        "then allow Photos and videos."
+                } else {
+                    "Allow Gallery to access your photos and videos to browse, search and edit them. " +
+                        "Nothing is uploaded — Gallery has no internet access."
+                },
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(32.dp))
             if (blocked) {
-                "Access to photos and videos is turned off. Open app settings, tap Permissions, " +
-                    "then allow Photos and videos."
+                // The system no longer shows the prompt, so a request button would silently do nothing.
+                Button(onClick = openSettings) { Text("Open app settings") }
             } else {
-                "Allow Gallery to access your photos and videos to browse, search and edit them. " +
-                    "Nothing is uploaded — Gallery has no internet access."
-            },
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(32.dp))
-        if (blocked) {
-            // The system no longer shows the prompt, so a request button would silently do nothing.
-            Button(onClick = openSettings) { Text("Open app settings") }
-        } else {
-            Button(onClick = onRequest) { Text("Allow access") }
-            if (askedBefore) {
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = openSettings) { Text("Open app settings") }
+                Button(onClick = onRequest) { Text("Allow access") }
+                if (askedBefore) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = openSettings) { Text("Open app settings") }
+                }
             }
         }
     }

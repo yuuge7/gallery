@@ -130,8 +130,15 @@ fun BoxScope.FastScroller(
                             ) { change, amount ->
                                 change.consume()
                                 dragY = (dragY + amount).coerceIn(0f, track)
+                                // Same scale the thumb is drawn with (scrollFraction), so it doesn't
+                                // jump when the finger lifts.
                                 val count = state.layoutInfo.totalItemsCount
-                                val target = ((dragY / track) * (count - 1)).roundToInt().coerceIn(0, count - 1)
+                                val max = (count - state.layoutInfo.visibleItemsInfo.size).coerceAtLeast(1)
+                                val target = if (dragY >= track) {
+                                    count - 1 // the very end, past a last row only partly on screen
+                                } else {
+                                    ((dragY / track) * max).roundToInt()
+                                }.coerceIn(0, (count - 1).coerceAtLeast(0))
                                 scope.launch { state.scrollToItem(target) }
                             }
                         },

@@ -8,6 +8,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
@@ -155,10 +156,16 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 .let(::dropNested)
                 .take(MAX_FACES)
             if (faces.isEmpty()) return emptyList()
-            val crops = faces.map { FaceEmbedder.alignedCrop(bitmap, it) }
-            val embeddings = embedLock.withLock { crops.map(embedder::embed) }
-            val sharpness = crops.map(FaceEmbedder::sharpness)
-            crops.forEach { it.recycle() }
+            val crops = ArrayList<Bitmap>(faces.size)
+            val embeddings: List<FloatArray>
+            val sharpness: List<Float>
+            try {
+                faces.mapTo(crops) { FaceEmbedder.alignedCrop(bitmap, it) }
+                embeddings = embedLock.withLock { crops.map(embedder::embed) }
+                sharpness = crops.map(FaceEmbedder::sharpness)
+            } finally {
+                crops.forEach { it.recycle() }
+            }
             return faces.mapIndexed { i, face ->
                 val box = face.boundingBox
                 FaceEntity(

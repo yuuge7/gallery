@@ -52,7 +52,8 @@ object ImageHash {
             n++
         }
         val mean = sum / n
-        return (sumSq / n - mean * mean).toFloat()
+        // Rounding can take a flat image's variance a hair below 0, which would read as "unknown".
+        return (sumSq / n - mean * mean).toFloat().coerceAtLeast(0f)
     }
 
     fun distance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
