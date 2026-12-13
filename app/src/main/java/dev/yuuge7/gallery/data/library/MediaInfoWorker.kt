@@ -63,7 +63,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val text = readText()
                 val todo = items.filter { item ->
                     val k = known[item.id]
-                    k == null || k.dateModified != item.dateModified || (text && !item.isVideo && !k.textScanned)
+                    k == null || k.dateModified != item.dateModified || (text && !item.isVideo && !k.textScanned) || !k.colorRead
                 }
                 if (todo.isEmpty()) return Result.success()
                 if (!scan(todo, dao, recognizer, readText, places)) return Result.retry()
@@ -83,11 +83,17 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         places: PlaceNames?,
     ): Boolean {
         val batch = ArrayList<MediaInfoEntity>(BATCH)
+        // Rows that only lacked their color: updated in place, not rewritten from [existing].
+        val colors = ArrayList<Triple<Long, Long, Int>>(BATCH)
         val existing = dao.allInfo().associateBy { it.mediaId }
         suspend fun flush() {
-            if (batch.isEmpty()) return
-            writeLock.withLock { dao.putInfo(batch.toList()) }
+            if (batch.isEmpty() && colors.isEmpty()) return
+            writeLock.withLock {
+                if (batch.isNotEmpty()) dao.putInfo(batch.toList())
+                colors.forEach { (id, version, color) -> dao.setColor(id, version, color) }
+            }
             batch.clear()
+            colors.clear()
         }
         val location = applicationContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
@@ -97,18 +103,27 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 return false
             }
             val old = existing[item.id]?.takeIf { it.dateModified == item.dateModified }
+            val needsColor = old != null && old.color == null && old.dhash != 0L
             val row = try {
-                // Same file version, only its text is missing: keep what was read already.
-                if (old != null) old.copy(text = readTextOf(item, recognizer), textScanned = true)
-                else read(item, location, places, if (readText()) recognizer else null)
+                when {
+                    // Same file version, only its text is missing: keep what was read already.
+                    old != null && readText() && !item.isVideo && !old.textScanned ->
+                        old.copy(text = readTextOf(item, recognizer), textScanned = true, color = if (needsColor) readColor(item) else old.color)
+                    // Only its color is missing (read before database version 5).
+                    old != null -> {
+                        if (needsColor) colors += Triple(item.id, item.dateModified, readColor(item))
+                        null
+                    }
+                    else -> read(item, location, places, if (readText()) recognizer else null)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "Reading ${item.id} failed", e)
                 MediaInfoEntity(item.id, item.dateModified, 0L, -1f, null, null, null, null, null, textScanned = !item.isVideo)
             }
-            batch += row
-            if (batch.size >= BATCH) flush()
+            if (row != null) batch += row
+            if (batch.size + colors.size >= BATCH) flush()
             if (i % 20 == 0) setProgress(workDataOf(KEY_DONE to i, KEY_TOTAL to todo.size))
         }
         flush()
@@ -120,10 +135,14 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         var dhash = 0L
         var sharpness = -1f
         var tiny: ByteArray? = null
+        var color: Int? = null
         runCatching {
             val thumb = resolver.loadThumbnail(item.uri, Size(HASH_PX, HASH_PX), null)
             try {
-                val (gray, w, h) = gray(thumb)
+                val px = pixels(thumb)
+                val (w, h) = thumb.width to thumb.height
+                color = ImageHash.meanColor(px)
+                val gray = toGray(px)
                 dhash = ImageHash.dHash(gray, w, h).let { if (it == 0L) 1L else it }
                 sharpness = ImageHash.sharpness(gray, w, h)
                 tiny = ImageHash.tiny(gray, w, h)
@@ -145,8 +164,22 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             place = place,
             text = text,
             textScanned = recognizer != null && !item.isVideo,
+            color = color,
         )
     }
+
+    /**
+     * Average color of a row read before colors were kept (database version 5). 0 (black, no hue)
+     * when the thumbnail can't be read, so the row isn't tried again on every pass.
+     */
+    private fun readColor(item: MediaItem): Int = runCatching {
+        val thumb = applicationContext.contentResolver.loadThumbnail(item.uri, Size(HASH_PX, HASH_PX), null)
+        try {
+            ImageHash.meanColor(pixels(thumb))
+        } finally {
+            thumb.recycle()
+        }
+    }.getOrDefault(0)
 
     private suspend fun readTextOf(item: MediaItem, recognizer: Lazy<TextRecognizer>): String? {
         if (item.isVideo) return null
@@ -184,18 +217,21 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }.getOrNull()?.takeIf { (a, b) -> !(a == 0.0 && b == 0.0) }
 
-    private fun gray(bitmap: Bitmap): Triple<IntArray, Int, Int> {
+    /** The bitmap's ARGB pixels, row by row. */
+    private fun pixels(bitmap: Bitmap): IntArray {
         val w = bitmap.width
         val h = bitmap.height
         val px = IntArray(w * h)
         val src = if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
         src.getPixels(px, 0, w, 0, 0, w, h)
         if (src !== bitmap) src.recycle()
-        for (i in px.indices) {
-            val c = px[i]
-            px[i] = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
-        }
-        return Triple(px, w, h)
+        return px
+    }
+
+    /** Luminance of each ARGB pixel, 0..255. */
+    private fun toGray(px: IntArray): IntArray = IntArray(px.size) { i ->
+        val c = px[i]
+        (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
     }
 
     companion object {

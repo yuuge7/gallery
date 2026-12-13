@@ -1,7 +1,9 @@
 package dev.yuuge7.gallery
 
 import dev.yuuge7.gallery.widget.PhotoWidgets
+import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -9,6 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -19,19 +23,35 @@ import dev.yuuge7.gallery.ui.GalleryRoot
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.theme.GalleryTheme
 
+/** A widget tap asking to show [mediaId]; [token] tells one tap from the next. */
+data class OpenRequest(val mediaId: Long, val token: Long)
+
 /** The library: launcher entry point. Photos other apps ask to show open in [ExternalViewerActivity]. */
 class MainActivity : ComponentActivity() {
+    private val openRequest = mutableStateOf<OpenRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // A tap on a photo widget opens that photo (only on a fresh start, not after a rotation).
-        val open = if (savedInstanceState == null) intent?.getLongExtra(PhotoWidgets.EXTRA_OPEN_MEDIA, -1L)?.takeIf { it > 0 } else null
-        setGalleryContent(external = null, openMediaId = open)
+        if (savedInstanceState == null) openRequest.value = openRequestOf(intent)
+        setGalleryContent(external = null, openRequest = openRequest)
     }
+
+    /** A widget tapped while Gallery runs: show the photo without restarting what is open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openRequestOf(intent)?.let { openRequest.value = it }
+    }
+
+    private fun openRequestOf(intent: Intent?): OpenRequest? =
+        intent?.getLongExtra(PhotoWidgets.EXTRA_OPEN_MEDIA, -1L)?.takeIf { it > 0 }
+            ?.let { OpenRequest(it, SystemClock.elapsedRealtimeNanos()) }
 }
 
 /** Shared by both activities: theme, system bars and the app's root UI. */
-internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openMediaId: Long? = null) {
+internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openRequest: State<OpenRequest?>? = null) {
     val container = (application as GalleryApp).container
     setContent {
         // Draw nothing until the saved settings are read, so the theme and hidden folders
@@ -55,7 +75,7 @@ internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openMedia
         }
         GalleryTheme(settings.theme, settings.dynamicColor) {
             CompositionLocalProvider(LocalAppContainer provides container) {
-                GalleryRoot(external, onExternalClose = { finish() }, openMediaId = openMediaId)
+                GalleryRoot(external, onExternalClose = { finish() }, openRequest = openRequest?.value)
             }
         }
     }

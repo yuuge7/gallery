@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.data.Album
+import dev.yuuge7.gallery.data.MediaFolders
 import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
@@ -75,6 +76,8 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
     val albums by container.media.albums.collectAsStateWithLifecycle()
+    // Folders sharing a name (Pictures/Trip and Movies/Trip) show where they are, or they look the same.
+    val sharedNames = remember(albums) { MediaFolders.sharedNames(albums) }
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -142,6 +145,7 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
             items(albums, key = { "folder-${it.bucketId}" }) { album ->
                 AlbumCard(
                     album = album,
+                    location = if (album.name in sharedNames) MediaFolders.parentName(album.relativePath) else null,
                     hiddenFromPhotos = album.bucketId in settings.hiddenBuckets,
                     onOpen = {
                         appState.push(Route.Album(MediaSource.Folder(album.bucketId, album.name, album.relativePath)))
@@ -198,6 +202,8 @@ private fun ShortcutTile(icon: ImageVector, label: String, onClick: () -> Unit) 
 @Composable
 private fun AlbumCard(
     album: Album,
+    /** Where the folder is, shown when another folder has the same name; null otherwise. */
+    location: String?,
     hiddenFromPhotos: Boolean,
     onOpen: () -> Unit,
     onToggleHidden: (Boolean) -> Unit,
@@ -237,8 +243,10 @@ private fun AlbumCard(
                 modifier = Modifier.padding(top = 8.dp, start = 2.dp),
             )
             Text(
-                if (album.count == 1) "1 item" else "${album.count} items",
+                (if (album.count == 1) "1 item" else "${album.count} items") + location?.let { " · in $it" }.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
             )

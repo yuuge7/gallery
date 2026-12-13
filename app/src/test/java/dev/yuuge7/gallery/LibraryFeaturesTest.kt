@@ -50,8 +50,8 @@ class LibraryFeaturesTest {
         assertTrue(ImageHash.sharpness(checker, 32, 32) > 1000f)
     }
 
-    private fun info(id: Long, hash: Long, sharp: Float = 10f, tiny: ByteArray? = null) =
-        MediaInfoEntity(id, 0, hash, sharp, tiny, null, null, null, null, false)
+    private fun info(id: Long, hash: Long, sharp: Float = 10f, tiny: ByteArray? = null, color: Int? = null) =
+        MediaInfoEntity(id, 0, hash, sharp, tiny, null, null, null, null, false, color)
 
     @Test
     fun duplicatesGroupCopiesAndBurstsButKeepUserAnswers() {
@@ -117,6 +117,40 @@ class LibraryFeaturesTest {
         assertEquals(1, groups.size)
         assertEquals(setOf(1L, 2L), groups.single().items.map { it.id }.toSet())
         assertTrue(!groups.single().exact)
+    }
+
+    @Test
+    fun sameLayoutInOtherColorsIsNotADuplicate() {
+        // The audit case: one layout (a white box on a plain background) in red, blue and olive,
+        // years apart. The gray tiny images correlate perfectly; only the colors tell them apart.
+        val layout = tinyOf { x, y -> if (x in 2..8 && y in 2..7) 250 else 110 }
+        val brighter = tinyOf { x, y -> if (x in 2..8 && y in 2..7) 255 else 150 }
+        val t = LocalDateTime.of(2015, 3, 1, 9, 0)
+        val items = listOf(
+            item(1, t), item(2, t.plusYears(4)), item(3, t.plusYears(4)), // blue; red and its copy
+            item(4, t.plusYears(11)), item(5, t.plusYears(11)), // olive and its copy
+            item(6, t.plusYears(4).plusDays(3)), // red, brightened by an edit days later
+        )
+        val red = 0xD27070
+        val infos = mapOf(
+            1L to info(1, 99L, tiny = layout, color = 0x7070D2),
+            2L to info(2, 99L, tiny = layout, color = red),
+            3L to info(3, 99L, tiny = layout, color = red),
+            4L to info(4, 99L, tiny = layout, color = 0x909047),
+            5L to info(5, 99L, tiny = layout, color = 0x909047),
+            6L to info(6, 99L, tiny = brighter, color = 0xE0806E),
+        ).mapValues { (id, v) -> v.copy(dateModified = items.first { it.id == id }.dateModified) }
+
+        val groups = DuplicateFinder.find(items, infos)
+        assertEquals(setOf(setOf(2L, 3L, 6L), setOf(4L, 5L)), groups.map { g -> g.items.map { it.id }.toSet() }.toSet())
+        assertTrue("byte-identical copies stay Copies", groups.first { g -> g.items.any { it.id == 4L } }.exact)
+
+        // Gray, dark or unknown colors never block a match: black-and-white edits and old rows.
+        assertTrue(!ImageHash.colorsClash(0x808080, red))
+        assertTrue(!ImageHash.colorsClash(0x100505, 0x05100F))
+        assertTrue(!ImageHash.colorsClash(null, red))
+        assertTrue(ImageHash.colorsClash(0x7070D2, red))
+        assertEquals(0x102030, ImageHash.meanColor(intArrayOf(0xFF000000.toInt() or 0x102030, 0x102030)))
     }
 
     @Test

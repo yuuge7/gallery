@@ -116,7 +116,7 @@ abstract class SearchDatabase : RoomDatabase() {
 
     companion object {
         /** Bump with a new migration in [MIGRATIONS] (SearchDatabaseTest checks there is one). */
-        const val VERSION = 4
+        const val VERSION = 5
 
         /**
          * Version 1 predates exported schemas and held only re-indexable data: it may be rebuilt.
@@ -171,7 +171,17 @@ abstract class SearchDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Each photo's average color, so duplicates tell same-layout pictures in other colors apart.
+         * Existing rows keep everything; their color is read again by the next MediaInfoWorker pass.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE media_info ADD COLUMN `color` INTEGER")
+            }
+        }
+
         /** Every migration, oldest first. */
-        val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
+        val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
     }
 }

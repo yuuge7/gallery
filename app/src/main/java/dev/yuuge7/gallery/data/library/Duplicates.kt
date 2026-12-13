@@ -109,6 +109,55 @@ object ImageHash {
         return if (correlation >= MIN_CORRELATION) Likeness.Alike else Likeness.Different
     }
 
+    /** Average of [argb] pixels as 0xRRGGBB (alpha ignored). */
+    fun meanColor(argb: IntArray): Int {
+        if (argb.isEmpty()) return 0
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        for (c in argb) {
+            r += (c shr 16) and 0xFF
+            g += (c shr 8) and 0xFF
+            b += c and 0xFF
+        }
+        val n = argb.size
+        return ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+    }
+
+    /**
+     * True when two average colors ([meanColor]) are clearly different hues: a red picture and a
+     * blue one with the same layout, which the gray [tiny] images can't tell apart. Only colorful
+     * averages count; a gray, dark or black-and-white photo has no hue to compare, and filters
+     * (warm, cool, vivid) move the hue far less than [HUE_CLASH] degrees.
+     */
+    fun colorsClash(a: Int?, b: Int?): Boolean {
+        if (a == null || b == null) return false
+        val ha = hue(a) ?: return false
+        val hb = hue(b) ?: return false
+        val d = kotlin.math.abs(ha - hb).let { if (it > 180f) 360f - it else it }
+        return d > HUE_CLASH
+    }
+
+    /** Hue in degrees, or null when the color is too gray or too dark to have one. */
+    private fun hue(rgb: Int): Float? {
+        val r = ((rgb shr 16) and 0xFF) / 255f
+        val g = ((rgb shr 8) and 0xFF) / 255f
+        val b = (rgb and 0xFF) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val chroma = max - min
+        if (max < MIN_VALUE || chroma / max < MIN_SATURATION) return null
+        val h = when (max) {
+            r -> ((g - b) / chroma).let { if (it < 0) it + 6f else it }
+            g -> (b - r) / chroma + 2f
+            else -> (r - g) / chroma + 4f
+        }
+        return h * 60f
+    }
+
+    private const val HUE_CLASH = 45f
+    private const val MIN_SATURATION = 0.25f
+    private const val MIN_VALUE = 0.15f
     private const val COPY_MEAN_DIFF = 2.0
     private const val COPY_MAX_DIFF = 6
     private const val MIN_CORRELATION = 0.9
@@ -156,6 +205,10 @@ object DuplicateFinder {
         if (photos.size < 2) return emptyList()
         val hash = LongArray(photos.size) { info.getValue(photos[it].id).dhash }
         val tiny = Array(photos.size) { info.getValue(photos[it].id).tiny }
+        val color = Array(photos.size) { info.getValue(photos[it].id).color }
+        // The gray tiny images decide, unless the two pictures are plainly different colors.
+        fun likeness(i: Int, j: Int): Likeness? =
+            if (ImageHash.colorsClash(color[i], color[j])) Likeness.Different else ImageHash.likeness(tiny[i], tiny[j])
         val parent = IntArray(photos.size) { it }
         fun root(i: Int): Int {
             var r = i
@@ -187,7 +240,7 @@ object DuplicateFinder {
                     if (ImageHash.distance(hash[i], hash[j]) > EXACT_DISTANCE) continue
                     // The coarse hash only finds candidates; the tiny image decides. Without one
                     // (an older row) the hash alone counts.
-                    when (ImageHash.likeness(tiny[i], tiny[j])) {
+                    when (likeness(i, j)) {
                         Likeness.Copy, null -> link(i, j, exact = true)
                         Likeness.Alike -> link(i, j, exact = false)
                         Likeness.Different -> Unit
@@ -203,7 +256,7 @@ object DuplicateFinder {
                 val i = byTime[x]
                 val j = byTime[y]
                 if (ImageHash.distance(hash[i], hash[j]) <= SIMILAR_DISTANCE &&
-                    ImageHash.likeness(tiny[i], tiny[j]) != Likeness.Different
+                    likeness(i, j) != Likeness.Different
                 ) link(i, j, exact = false)
                 y++
             }

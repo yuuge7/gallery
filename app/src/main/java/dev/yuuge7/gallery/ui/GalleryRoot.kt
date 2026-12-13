@@ -1,6 +1,8 @@
 package dev.yuuge7.gallery.ui
 
 import kotlinx.coroutines.flow.first
+import dev.yuuge7.gallery.OpenRequest
+import dev.yuuge7.gallery.widget.PhotoWidgets
 import dev.yuuge7.gallery.ui.editor.VideoEditorScreen
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -42,6 +44,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -81,7 +85,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
-fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openMediaId: Long? = null) {
+fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openRequest: OpenRequest? = null) {
     val container = LocalAppContainer.current
     val appState = rememberSaveable(saver = AppState.Saver) { AppState() }
     val actions = rememberMediaActions(container.media, appState.snackbar) { id ->
@@ -101,7 +105,7 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openMedia
                 }
                 ViewerScreen(session, onClosed = onExternalClose)
             } else {
-                Library(appState, openMediaId)
+                Library(appState, openRequest)
             }
             if (externalItem == null && appState.viewer == null && appState.story == null && appState.editing == null && appState.editingVideo == null) {
                 ArchiveProgress(
@@ -133,7 +137,7 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openMedia
 }
 
 @Composable
-private fun Library(appState: AppState, openMediaId: Long?) {
+private fun Library(appState: AppState, openRequest: OpenRequest?) {
     val container = LocalAppContainer.current
     val context = LocalContext.current
     val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -146,6 +150,7 @@ private fun Library(appState: AppState, openMediaId: Long?) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         asked = true
         access = mediaAccess(context)
+        PhotoWidgets.refreshIfAccessChanged(context)
         blocked = access == MediaAccess.None && activity != null &&
             !ActivityCompat.shouldShowRequestPermissionRationale(activity, mediaPermissions().first())
         container.media.refresh()
@@ -155,6 +160,7 @@ private fun Library(appState: AppState, openMediaId: Long?) {
         if (now != access) {
             access = now
             container.media.refresh()
+            PhotoWidgets.refreshIfAccessChanged(context)
         }
         onPauseOrDispose { }
     }
@@ -174,13 +180,16 @@ private fun Library(appState: AppState, openMediaId: Long?) {
         if (access == MediaAccess.None) launcher.launch(mediaPermissions())
     }
 
-    // Opened from a widget: show that photo once the library is read.
-    var opened by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(openMediaId, access) {
-        if (openMediaId == null || opened || access == MediaAccess.None) return@LaunchedEffect
+    // Opened from a widget: show that photo once the library is read. Each tap is its own request
+    // (the app may already be running); the last one handled is saved, so a rotation or a return
+    // after process death doesn't open it again. An editor stays open on top, its work kept.
+    var handled by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(openRequest, access) {
+        val request = openRequest ?: return@LaunchedEffect
+        if (request.token == handled || access == MediaAccess.None) return@LaunchedEffect
         val all = container.media.media.filterNotNull().first()
-        opened = true
-        val item = all.firstOrNull { it.id == openMediaId } ?: return@LaunchedEffect
+        handled = request.token
+        val item = all.firstOrNull { it.id == request.mediaId } ?: return@LaunchedEffect
         val timeline = container.timeline.filterNotNull().first()
         if (timeline.any { it.id == item.id }) appState.openViewer(container.timeline, timeline, item)
         else appState.openViewer(container.media.media, all, item)
@@ -240,7 +249,11 @@ private fun Library(appState: AppState, openMediaId: Long?) {
         }
         appState.viewer?.let { session ->
             key(session) {
-                ViewerScreen(session, onClosed = { appState.closeViewer() })
+                // Under an open editor the viewer's buttons must not reach TalkBack or switch access.
+                val covered = appState.editing != null || appState.editingVideo != null
+                Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    ViewerScreen(session, onClosed = { appState.closeViewer() })
+                }
             }
         }
         appState.editingVideo?.let { item ->

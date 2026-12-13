@@ -39,6 +39,14 @@ object MediaFolders {
      * may store a path with or without its trailing slash.
      */
     fun sameFolder(a: String, b: String): Boolean = a.trim('/').equals(b.trim('/'), ignoreCase = true)
+
+    /** "Movies/Trip/" → "Movies"; "DCIM/Camera/Raw/" → "DCIM/Camera"; a top-level folder → "Internal storage". */
+    fun parentName(relativePath: String): String =
+        relativePath.trim('/').substringBeforeLast('/', "").ifEmpty { "Internal storage" }
+
+    /** Names more than one of [albums] has (case ignored, as shared storage does). */
+    fun sharedNames(albums: List<Album>): Set<String> =
+        albums.groupBy { it.name.lowercase() }.values.filter { it.size > 1 }.flatMapTo(HashSet()) { list -> list.map { it.name } }
 }
 
 /** Names for files Gallery creates. */

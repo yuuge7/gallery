@@ -44,9 +44,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +67,8 @@ import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.data.faces.PersonMedia
 import dev.yuuge7.gallery.ui.people.FaceAvatar
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.RouteCodec
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.theme.GalleryTheme
 
@@ -84,6 +89,9 @@ class WidgetConfigActivity : ComponentActivity() {
         val container = (application as GalleryApp).container
         val existing = WidgetStore.get(this, id)?.takeIf { it.kind == kind }
         setContent {
+            // Like the app itself: nothing until the saved theme is read, so it never flashes the default.
+            val ready by container.settings.ready.collectAsStateWithLifecycle()
+            if (!ready) return@setContent
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             GalleryTheme(settings.theme, settings.dynamicColor) {
                 CompositionLocalProvider(LocalAppContainer provides container) {
@@ -104,14 +112,27 @@ private const val MAX_PEOPLE = 10
 private const val MAX_PHOTOS = 30
 private const val PHOTO_COLUMNS = 4
 
+/** Chosen ids (people or photos), kept across rotation and process death. */
+private val IdSetSaver = Saver<MutableState<Set<Long>>, LongArray>(
+    save = { it.value.toLongArray() },
+    restore = { mutableStateOf(it.toSet()) },
+)
+
+/** The chosen album or folder, as the route string the app already saves. */
+private val SourceSaver = Saver<MutableState<MediaSource?>, String>(
+    save = { state -> state.value?.let { RouteCodec.encode(Route.Album(it)) }.orEmpty() },
+    restore = { mutableStateOf((RouteCodec.decode(it) as? Route.Album)?.source) },
+)
+
 @Composable
 private fun ConfigScreen(kind: WidgetKind, initial: WidgetConfig, onCancel: () -> Unit, onSave: (WidgetConfig) -> Unit) {
     val container = LocalAppContainer.current
-    var shape by remember { mutableStateOf(initial.shape) }
-    var people by remember { mutableStateOf(initial.people.toSet()) }
-    var source by remember { mutableStateOf(initial.source) }
-    var onlyPicked by remember { mutableStateOf(initial.photos.isNotEmpty()) }
-    var photos by remember { mutableStateOf(initial.photos.toSet()) }
+    // Saveable: rotating the screen (or the system ending the process) must not lose the choices.
+    var shape by rememberSaveable { mutableStateOf(initial.shape) }
+    var people by rememberSaveable(saver = IdSetSaver) { mutableStateOf(initial.people.toSet()) }
+    var source by rememberSaveable(saver = SourceSaver) { mutableStateOf(initial.source) }
+    var onlyPicked by rememberSaveable { mutableStateOf(initial.photos.isNotEmpty()) }
+    var photos by rememberSaveable(saver = IdSetSaver) { mutableStateOf(initial.photos.toSet()) }
     // Photos of the chosen people, newest first, to pick from.
     val media by container.media.media.collectAsStateWithLifecycle()
     val links by produceState<List<PersonMedia>?>(null, kind) {
@@ -277,7 +298,7 @@ private fun PeopleList(selected: Set<Long>, onChange: (Set<Long>) -> Unit) {
                 FaceAvatar(person, 48.dp)
                 Spacer(Modifier.size(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(person.name ?: "Unnamed", style = MaterialTheme.typography.bodyLarge)
+                    Text(person.name ?: "Unnamed", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (person.photoCount == 1) "1 photo" else "${person.photoCount} photos",
                         style = MaterialTheme.typography.bodySmall,

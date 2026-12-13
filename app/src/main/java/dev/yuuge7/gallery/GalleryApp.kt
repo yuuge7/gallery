@@ -9,6 +9,9 @@ import dev.yuuge7.gallery.data.FaceThumbFetcher
 import dev.yuuge7.gallery.data.FaceThumbKeyer
 import dev.yuuge7.gallery.data.MediaThumbnailFetcher
 import dev.yuuge7.gallery.data.MediaThumbnailKeyer
+import dev.yuuge7.gallery.widget.PhotoWidgets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class GalleryApp : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
@@ -17,6 +20,8 @@ class GalleryApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Taking photo access away ends the process; the next start redraws the widgets without photos.
+        container.appScope.launch(Dispatchers.IO) { PhotoWidgets.refreshIfAccessChanged(this@GalleryApp) }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

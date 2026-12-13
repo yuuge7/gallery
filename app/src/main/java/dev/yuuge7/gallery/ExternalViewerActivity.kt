@@ -51,6 +51,10 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
         Log.w(TAG, "Refusing to open a ${uri.scheme} link: only content:// links can be opened")
         return null
     }
+    if (!senderMayRead(uri.authority, intent.flags)) {
+        Log.w(TAG, "Refusing to open a MediaStore link sent without a read grant")
+        return null
+    }
     val resolver = context.contentResolver
     val mime = intent.type ?: runCatching { resolver.getType(uri) }.getOrNull() ?: "image/*"
     val isVideo = mime.startsWith("video")
@@ -120,8 +124,19 @@ private fun captureTime(context: Context, uri: Uri): Long {
 }
 
 /**
- * Only content:// links, which come with the sender's own read grant. A file:// path would be read
- * with Gallery's permissions instead: any app could then have Gallery show its private files, or
- * photos the sending app itself isn't allowed to read. Apps have sent content:// since Android 7.
+ * Only content:// links. A file:// path would be read with Gallery's permissions: any app could then
+ * have Gallery show its private files, or photos the sending app itself isn't allowed to read. Apps
+ * have sent content:// since Android 7. MediaStore links need the sender's grant too ([senderMayRead]).
  */
 internal fun acceptsUri(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_CONTENT
+
+/**
+ * Whether the sender of a link from [authority] showed that it may read it. Gallery can read every
+ * MediaStore photo itself, so without this check any app, even one with no permissions at all, could
+ * have Gallery show any photo in the library with its place and name. Android lets an app grant
+ * read access ([Intent.FLAG_GRANT_READ_URI_PERMISSION]) only to a link it can read itself, so for
+ * MediaStore links that flag is required. Other providers grant access themselves: without a grant
+ * Gallery can't read their links anyway.
+ */
+internal fun senderMayRead(authority: String?, flags: Int): Boolean =
+    authority != MediaStore.AUTHORITY || flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0

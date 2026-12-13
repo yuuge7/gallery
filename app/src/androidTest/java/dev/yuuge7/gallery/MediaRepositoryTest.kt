@@ -290,9 +290,12 @@ class MediaRepositoryTest {
     @Test
     fun otherAppsMayOpenContentLinksButNotFilePaths() {
         val source = photo()
-        val viewed = externalItem(context, Intent(Intent.ACTION_VIEW, source.uri))
+        val granted = Intent(Intent.ACTION_VIEW, source.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val viewed = externalItem(context, granted)
         assertNotNull(viewed)
         assertEquals(source.displayName, viewed!!.displayName)
+        // A MediaStore link without the sender's read grant: the sender may not be allowed to see it.
+        assertNull(externalItem(context, Intent(Intent.ACTION_VIEW, source.uri)))
 
         // A file Gallery can read but the sender maybe can't: its own database, or any photo.
         val database = context.getDatabasePath("search.db")

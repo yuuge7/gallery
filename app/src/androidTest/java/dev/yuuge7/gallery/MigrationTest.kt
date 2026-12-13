@@ -94,6 +94,31 @@ class MigrationTest {
         }
     }
 
+    @Test
+    fun migrate4To5KeepsUserDataAndAddsColor() {
+        helper.createDatabase(4).use { db ->
+            db.execSQL("INSERT INTO people (id, name, hidden, coverFaceId, centroid, faceCount) VALUES (1, 'Anna', 0, NULL, x'00', 1)")
+            db.execSQL("INSERT INTO user_albums (id, name, createdAt) VALUES (1, 'Trip', 1)")
+            db.execSQL("INSERT INTO user_album_items (albumId, mediaId, addedAt) VALUES (1, 100, 2)")
+            db.execSQL("INSERT INTO not_duplicates (a, b) VALUES (100, 101)")
+            db.execSQL(
+                "INSERT INTO media_info (mediaId, dateModified, dhash, sharpness, place, text, textScanned) " +
+                    "VALUES (100, 5, 42, 1.5, 'Paris, France', 'hello', 1)"
+            )
+        }
+
+        helper.runMigrationsAndValidate(5, listOf(SearchDatabase.MIGRATION_4_5)).use { db ->
+            assertEquals(listOf("1|Anna"), rows(db, "SELECT id, name FROM people"))
+            assertEquals(listOf("1|Trip|100"), rows(db, "SELECT a.id, a.name, i.mediaId FROM user_albums a JOIN user_album_items i ON i.albumId = a.id"))
+            assertEquals(listOf("100|101"), rows(db, "SELECT a, b FROM not_duplicates"))
+            // What was read stays; the color is unknown until the worker reads it.
+            assertEquals(
+                listOf("100|42|Paris, France|hello|1|null"),
+                rows(db, "SELECT mediaId, dhash, place, text, textScanned, color FROM media_info"),
+            )
+        }
+    }
+
     private fun rows(db: SQLiteConnection, sql: String): List<String> = db.prepare(sql).use { st ->
         buildList {
             while (st.step()) {

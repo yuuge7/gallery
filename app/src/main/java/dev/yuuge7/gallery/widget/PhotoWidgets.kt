@@ -20,6 +20,7 @@ import android.util.Log
 import android.util.Size
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.content.edit
 import androidx.core.graphics.createBitmap
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -119,6 +120,22 @@ object PhotoWidgets {
 
     fun unschedule(context: Context) = WorkManager.getInstance(context).cancelUniqueWork("widget-periodic")
 
+    /**
+     * Redraws the widgets when photo access changed since they were last drawn: after access is
+     * taken away they must stop showing photos (also on the lock screen) right away, not at the
+     * next half-hour refresh; after it is given back they show photos again.
+     */
+    fun refreshIfAccessChanged(context: Context) {
+        val prefs = context.getSharedPreferences(ACCESS_PREFS, Context.MODE_PRIVATE)
+        val now = mediaAccess(context).name
+        if (prefs.getString(KEY_ACCESS, null) == now) return
+        prefs.edit { putString(KEY_ACCESS, now) }
+        if (allIds(context).isNotEmpty()) refreshSoon(context)
+    }
+
+    private const val ACCESS_PREFS = "widget_access"
+    private const val KEY_ACCESS = "access"
+
     suspend fun drawAll(context: Context) {
         val ids = allIds(context)
         if (ids.isEmpty()) {
@@ -166,6 +183,11 @@ object PhotoWidgets {
             return
         }
         val bitmap = render(context, manager, id, pick.item, config.shape)
+        if (bitmap == null) {
+            // The file is gone or unreadable though MediaStore still lists it: say so, never a blank frame.
+            show(context, manager, id, null, null, "Can't show this photo right now")
+            return
+        }
         show(context, manager, id, pick, bitmap, null, shape = config.shape)
     }
 
@@ -341,8 +363,10 @@ object PhotoWidgets {
     }
 
     private fun openIntent(context: Context, widgetId: Int, mediaId: Long?): PendingIntent {
+        // Reuses a running Gallery (MainActivity.onNewIntent) instead of clearing its task, which
+        // would throw away whatever the user was doing there, such as an edit not saved yet.
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             if (mediaId != null) putExtra(EXTRA_OPEN_MEDIA, mediaId)
         }
         return PendingIntent.getActivity(context, widgetId, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

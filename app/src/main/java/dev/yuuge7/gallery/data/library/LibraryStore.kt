@@ -35,6 +35,12 @@ data class MediaInfoEntity(
     val text: String?,
     /** Whether text recognition ran on this version (it only runs while search indexing is on). */
     val textScanned: Boolean,
+    /**
+     * Average color of the photo, 0xRRGGBB; null when not read yet (rows from before version 5).
+     * [tiny] is gray, so two pictures with the same layout in different colors look alike to it;
+     * this tells them apart (see [ImageHash.colorsClash]).
+     */
+    val color: Int? = null,
 )
 
 /** An album the user made. Its photos stay where they are on the device; this only lists them. */
@@ -59,7 +65,7 @@ abstract class LibraryDao {
     @Query("SELECT * FROM media_info")
     abstract suspend fun allInfo(): List<MediaInfoEntity>
 
-    @Query("SELECT mediaId, dateModified, textScanned FROM media_info")
+    @Query("SELECT mediaId, dateModified, textScanned, (color IS NOT NULL OR dhash = 0) AS colorRead FROM media_info")
     abstract suspend fun infoVersions(): List<InfoVersion>
 
     @Query("SELECT COUNT(*) FROM media_info")
@@ -79,6 +85,13 @@ abstract class LibraryDao {
 
     @Query("UPDATE media_info SET text = NULL, textScanned = 0")
     abstract suspend fun clearText()
+
+    /**
+     * Fills in the color of a row read before colors were kept, touching nothing else (text the user
+     * deleted meanwhile must stay deleted), and only while the row is still for that file version.
+     */
+    @Query("UPDATE media_info SET color = :color WHERE mediaId = :mediaId AND dateModified = :dateModified")
+    abstract suspend fun setColor(mediaId: Long, dateModified: Long, color: Int)
 
     /** Photos really deleted from the device (see GoneIds): nothing about them is kept. */
     @Transaction
@@ -144,4 +157,5 @@ abstract class LibraryDao {
     abstract suspend fun addNotDuplicates(rows: List<NotDuplicateEntity>)
 }
 
-data class InfoVersion(val mediaId: Long, val dateModified: Long, val textScanned: Boolean)
+/** [colorRead]: the row has its [MediaInfoEntity.color], or the file couldn't be read at all. */
+data class InfoVersion(val mediaId: Long, val dateModified: Long, val textScanned: Boolean, val colorRead: Boolean)

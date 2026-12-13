@@ -268,6 +268,8 @@ fun PersonScreen(personId: Long) {
                                     p.name ?: "Add a name",
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = if (p.name == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     if (list.size == 1) "1 photo" else "${list.size} photos",
@@ -302,6 +304,7 @@ fun PersonScreen(personId: Long) {
             initial = person?.name.orEmpty(),
             confirm = "Done",
             onDismiss = { renaming = false },
+            error = ::personNameError,
             onConfirm = {
                 renaming = false
                 container.appScope.launch { people.rename(personId, it) }
@@ -532,3 +535,9 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
         }
     }
 }
+
+private const val MAX_PERSON_NAME = 50
+
+/** Names are shown on avatars, widgets and search chips: a long one only gets cut off. */
+fun personNameError(name: String): String? =
+    if (name.trim().length > MAX_PERSON_NAME) "Use at most $MAX_PERSON_NAME characters" else null

@@ -71,6 +71,7 @@ fun SettingsScreen() {
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val albums by container.media.albums.collectAsStateWithLifecycle()
     var themeDialog by remember { mutableStateOf(false) }
+    var licensesDialog by remember { mutableStateOf(false) }
     var foldersOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var turningOff by remember { mutableStateOf<Feature?>(null) }
@@ -238,7 +239,11 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("On-device models") },
                     supportingContent = {
-                        Text("Face grouping: AdaFace IR-18 (Kim et al., 2022), trained on WebFace4M, weights from CVLFace. Face detection, image labels and text recognition: ML Kit.")
+                        Text(
+                            "Face grouping: AdaFace IR-18 (Kim et al., 2022), trained on WebFace4M, weights from CVLFace. " +
+                                "These weights follow the training data's terms: non-commercial research use only. " +
+                                "Face detection, image labels and text recognition: ML Kit."
+                        )
                     },
                 )
             }
@@ -248,6 +253,13 @@ fun SettingsScreen() {
                     supportingContent = {
                         Text("Town names come from a list stored in the app: GeoNames (geonames.org), CC BY 4.0. Photo locations never leave your phone.")
                     },
+                )
+            }
+            item {
+                ListItem(
+                    headlineContent = { Text("Open-source licenses") },
+                    supportingContent = { Text("The libraries Gallery is built with") },
+                    modifier = Modifier.clickable { licensesDialog = true },
                 )
             }
         }
@@ -300,6 +312,24 @@ fun SettingsScreen() {
         )
     }
 
+    if (licensesDialog) {
+        AlertDialog(
+            onDismissRequest = { licensesDialog = false },
+            title = { Text("Open-source licenses") },
+            text = {
+                LazyColumn {
+                    items(LICENSES) { (name, license) ->
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            Text(name, style = MaterialTheme.typography.titleSmall)
+                            Text(license, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { licensesDialog = false }) { Text("Close") } },
+        )
+    }
+
     if (themeDialog) {
         AlertDialog(
             onDismissRequest = { themeDialog = false },
@@ -328,6 +358,20 @@ fun SettingsScreen() {
         )
     }
 }
+
+private const val APACHE_2 = "Apache License 2.0 (apache.org/licenses/LICENSE-2.0)"
+
+/** What Gallery ships, and under which terms. Keep in step with app/build.gradle.kts and assets/. */
+private val LICENSES = listOf(
+    "Android Jetpack: Compose, Material 3, Activity, Lifecycle, Room, WorkManager, DataStore, ExifInterface, Core" to APACHE_2,
+    "Media3: ExoPlayer, Transformer, Effect, UI" to APACHE_2,
+    "Kotlin standard library, kotlinx.coroutines, kotlinx.serialization" to APACHE_2,
+    "Coil (image loading)" to APACHE_2,
+    "LiteRT (on-device model runtime)" to APACHE_2,
+    "ML Kit: face detection, image labeling, text recognition" to "ML Kit Terms of Service (developers.google.com/ml-kit/terms)",
+    "AdaFace IR-18 face model, weights from CVLFace" to "Code: MIT License. Weights: WebFace260M terms, non-commercial research use only",
+    "GeoNames cities15000 (place names)" to "Creative Commons Attribution 4.0 (CC BY 4.0), geonames.org",
+)
 
 private enum class Feature { Labels, Faces }
 
