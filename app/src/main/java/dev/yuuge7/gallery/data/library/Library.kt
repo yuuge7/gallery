@@ -87,13 +87,26 @@ class Library(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** "These are different photos": the group is not shown again. */
-    suspend fun notDuplicates(group: DuplicateGroup) {
-        val ids = group.items.map { it.id }.sorted()
-        val rows = ArrayList<NotDuplicateEntity>()
-        for (i in ids.indices) for (j in i + 1 until ids.size) rows += NotDuplicateEntity(ids[i], ids[j])
-        dao.addNotDuplicates(rows)
+    /**
+     * "These are different photos": the group is not shown again. Returns the pairs this added, for
+     * [undoNotDuplicates] (pairs dismissed before stay dismissed).
+     */
+    suspend fun notDuplicates(group: DuplicateGroup): List<NotDuplicateEntity> {
+        val rows = notDuplicatePairs(group.items.map { it.id })
+        val added = dao.addNotDuplicates(rows)
+        return rows.filterIndexed { i, _ -> added.getOrNull(i) != -1L }
     }
+
+    suspend fun undoNotDuplicates(rows: List<NotDuplicateEntity>) {
+        if (rows.isNotEmpty()) dao.removeNotDuplicates(rows)
+    }
+
+    /** How many photo pairs were marked "not duplicates". */
+    val dismissedPairs: StateFlow<Int> = notDuplicates.map { it.size }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Shows every group dismissed with "Not duplicates" again. */
+    suspend fun clearNotDuplicates() = dao.clearNotDuplicates()
 
     // ---- User albums ----
 
@@ -140,4 +153,12 @@ class Library(
 
     /** A move done as a copy gave the photo a new id: keep it in its albums. */
     suspend fun replaced(from: Long, to: Long) = dao.replaceMedia(from, to)
+}
+
+/** Every pair of [ids], smaller id first, as "not duplicates" rows store them. */
+internal fun notDuplicatePairs(ids: List<Long>): List<NotDuplicateEntity> {
+    val sorted = ids.distinct().sorted()
+    val rows = ArrayList<NotDuplicateEntity>()
+    for (i in sorted.indices) for (j in i + 1 until sorted.size) rows += NotDuplicateEntity(sorted[i], sorted[j])
+    return rows
 }

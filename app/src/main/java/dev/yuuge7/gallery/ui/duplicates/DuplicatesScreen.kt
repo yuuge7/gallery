@@ -89,6 +89,7 @@ fun DuplicatesScreen() {
     var marked by remember { mutableStateOf(emptySet<Long>()) }
     var confirm by remember { mutableStateOf<List<MediaItem>?>(null) }
     var menu by remember { mutableStateOf(false) }
+    val dismissed by container.library.dismissedPairs.collectAsStateWithLifecycle()
     val list = groups
 
     // Drop marks of photos no longer shown (trashed, or their group dismissed).
@@ -114,17 +115,26 @@ fun DuplicatesScreen() {
                     }
                 },
                 actions = {
-                    if (!list.isNullOrEmpty()) {
+                    if (!list.isNullOrEmpty() || dismissed > 0) {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More options") }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Select all but the best") },
-                                    onClick = {
+                                if (!list.isNullOrEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Select all but the best") },
+                                        onClick = {
+                                            menu = false
+                                            marked = list.flatMap { g -> g.items.drop(1).filter { !it.isFavorite }.map { it.id } }.toSet()
+                                        },
+                                    )
+                                }
+                                if (dismissed > 0) {
+                                    // Groups dismissed with "Not duplicates" can be brought back.
+                                    DropdownMenuItem(text = { Text("Show dismissed groups again") }, onClick = {
                                         menu = false
-                                        marked = list.flatMap { g -> g.items.drop(1).filter { !it.isFavorite }.map { it.id } }.toSet()
-                                    },
-                                )
+                                        container.appScope.launch { container.library.clearNotDuplicates() }
+                                    })
+                                }
                                 if (live.isNotEmpty()) {
                                     DropdownMenuItem(text = { Text("Clear selection") }, onClick = {
                                         menu = false
@@ -208,8 +218,12 @@ fun DuplicatesScreen() {
                         },
                         onNotDuplicates = {
                             marked = live - group.items.map { it.id }.toSet()
-                            container.appScope.launch { container.library.notDuplicates(group) }
-                            actions.message("Won't show these together again")
+                            container.appScope.launch {
+                                val added = container.library.notDuplicates(group)
+                                actions.messageWithUndo("Won't show these together again") {
+                                    container.appScope.launch { container.library.undoNotDuplicates(added) }
+                                }
+                            }
                         },
                     )
                 }

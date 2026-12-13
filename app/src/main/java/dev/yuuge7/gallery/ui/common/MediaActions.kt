@@ -37,6 +37,7 @@ import dev.yuuge7.gallery.data.ArchiveWorker
 import dev.yuuge7.gallery.data.FileOpWorker
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaRepository
+import dev.yuuge7.gallery.data.Originals
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
@@ -382,8 +383,22 @@ class MediaActions internal constructor(
     fun setFavorite(items: List<MediaItem>, favorite: Boolean, onDone: () -> Unit = {}) =
         request(items, RequestKind.Favorite(favorite), onDone)
 
-    fun moveTo(items: List<MediaItem>, relativePath: String, onDone: () -> Unit = {}) =
+    fun moveTo(items: List<MediaItem>, relativePath: String, onDone: () -> Unit = {}) {
+        // A move into Download/ is a copy plus a delete. Without location access the copies would
+        // lose where the photos were taken, and the originals, which still know, would be deleted.
+        if (Originals.moveWouldLoseLocation(context, items, relativePath)) {
+            scope.launch {
+                snackbar.showSnackbar(
+                    "Moving into ${folderName(relativePath)} would erase where photos were taken. " +
+                        "Copy them instead, or allow Gallery to access photo locations in app settings.",
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long,
+                )
+            }
+            return
+        }
         request(items, RequestKind.Move(relativePath), onDone)
+    }
 
     fun copyTo(items: List<MediaItem>, relativePath: String) {
         if (items.isEmpty()) return
@@ -531,6 +546,14 @@ class MediaActions internal constructor(
 
     fun message(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
+    }
+
+    /** [text] with an Undo button; [onUndo] runs when it is tapped. */
+    fun messageWithUndo(text: String, onUndo: () -> Unit) {
+        scope.launch {
+            val result = snackbar.showSnackbar(text, actionLabel = "Undo", duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) onUndo()
+        }
     }
 
     companion object {

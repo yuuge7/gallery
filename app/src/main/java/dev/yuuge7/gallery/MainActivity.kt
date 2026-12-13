@@ -4,6 +4,8 @@ import dev.yuuge7.gallery.widget.PhotoWidgets
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -53,6 +55,18 @@ class MainActivity : ComponentActivity() {
 /** Shared by both activities: theme, system bars and the app's root UI. */
 internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openRequest: State<OpenRequest?>? = null) {
     val container = (application as GalleryApp).container
+    // Until the settings are read the content draws nothing: hold the first frame instead, so the
+    // launch screen (app icon) stays up rather than giving way to an empty window.
+    if (!container.settings.ready.value) {
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!container.settings.ready.value) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+    }
     setContent {
         // Draw nothing until the saved settings are read, so the theme and hidden folders
         // never flash their defaults. DataStore answers within a few milliseconds.

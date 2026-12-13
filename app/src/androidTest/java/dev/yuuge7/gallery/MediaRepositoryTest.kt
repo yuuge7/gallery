@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -47,6 +48,17 @@ class MediaRepositoryTest {
 
     /** 2020-01-02 03:04:05 UTC, as written into each test photo's EXIF. */
     private val taken = 1_577_934_245_000L
+
+    /**
+     * A move into Download/ is a copy plus a delete, which Gallery refuses without location access
+     * (the copy would lose the photo's place). Revoking it would end this process, so only the
+     * granted case can be tested here.
+     */
+    @Before
+    fun grantLocation() {
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .grantRuntimePermission(context.packageName, android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+    }
 
     @After
     fun cleanUp() {

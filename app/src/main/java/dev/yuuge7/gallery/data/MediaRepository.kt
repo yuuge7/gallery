@@ -197,10 +197,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                     // the one in its name, else the file's modified time (after a phone change often
                     // the day it was copied over).
                     val fromFile = if (stored > 0) null else exifDates[id]?.takeIf { it.dateModified == modified }
-                    val taken = stored.takeIf { it > 0 }
-                        ?: fromFile?.epochMs?.takeIf { it > 0 }
-                        ?: NameDates.parse(name, zone, now)
-                        ?: ((modified.takeIf { it > 0 } ?: added) * 1000)
+                    val taken = NameDates.captureTime(stored, modified, added, isVideo, fromFile?.epochMs, name, zone, now)
                     val item = MediaItem(
                         id = id,
                         displayName = name,
@@ -309,10 +306,16 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     /**
      * Download/ rows belong to the Downloads table, so a photo gets there as a new row plus a delete.
-     * Returns the new row, or null when the move didn't happen.
+     * Returns the new row, or null when the move didn't happen. Without location access the copy
+     * would lose the photo's place and the original, the last file that has it, would be deleted:
+     * then nothing is moved (see [Originals]).
      */
     private fun moveByCopy(item: MediaItem, relativePath: String, onStarted: (MediaItem, Uri) -> Unit): Uri? {
-        val copy = copyOne(item, relativePath, keepFavorite = true, onStarted) ?: return null
+        if (!Originals.locationReadable(context)) {
+            Log.w(TAG, "Not moving ${item.id} as a copy: its location would be lost")
+            return null
+        }
+        val copy = copyOne(item, relativePath, keepFavorite = true, onStarted, requireOriginal = true) ?: return null
         val deleted = runCatching { resolver.delete(item.uri, null, null) > 0 }
             .onFailure { Log.w(TAG, "Removing original after move failed for ${item.id}", it) }
             .getOrDefault(false)
@@ -390,7 +393,11 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         relativePath: String,
         keepFavorite: Boolean = false,
         onStarted: (MediaItem, Uri) -> Unit = { _, _ -> },
+        requireOriginal: Boolean = false,
     ): Uri? {
+        // The full bytes, location included, when Gallery may read them. A plain copy falls back to
+        // what MediaStore lets it read; a move ([requireOriginal]) fails instead, keeping the original.
+        val original = Originals.uri(context, item)
         val values = ContentValues().apply {
             put(MediaColumns.DISPLAY_NAME, item.displayName)
             put(MediaColumns.MIME_TYPE, item.mimeType)
@@ -404,7 +411,12 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         }.onFailure { Log.w(TAG, "Copy insert failed for ${item.id}", it) }.getOrNull() ?: return null
         val ok = runCatching {
             onStarted(item, target)
-            resolver.openInputStream(item.uri)!!.use { input ->
+            val source = if (requireOriginal) {
+                resolver.openInputStream(original)
+            } else {
+                runCatching { resolver.openInputStream(original) }.getOrNull() ?: resolver.openInputStream(item.uri)
+            } ?: error("Can't read ${item.id}")
+            source.use { input ->
                 resolver.openOutputStream(target)!!.use { output -> input.copyTo(output) }
             }
             publish(target, item.mimeType, item.dateTaken)
@@ -436,7 +448,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                 if (png) bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                 else bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)
             }
-            copyExif(original.uri, target)
+            copyExif(original, target)
             publish(target, mime, original.dateTaken)
             target
         } catch (e: Exception) {
@@ -505,12 +517,18 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
     }
 
-    private fun copyExif(from: Uri, to: Uri) {
+    /**
+     * Camera details and the capture time of [from] into [to]. Its location only when Gallery may read
+     * it: otherwise MediaStore hands over zeroed GPS fields, which would give the copy a broken place.
+     */
+    private fun copyExif(from: MediaItem, to: Uri) {
         runCatching {
-            val source = resolver.openInputStream(from)!!.use { ExifInterface(it) }
+            val withLocation = Originals.locationReadable(context)
+            val source = resolver.openInputStream(Originals.uri(context, from))!!.use { ExifInterface(it) }
             resolver.openFileDescriptor(to, "rw")!!.use { pfd ->
                 val target = ExifInterface(pfd.fileDescriptor)
                 for (tag in COPIED_EXIF_TAGS) {
+                    if (!withLocation && tag in GPS_TAGS) continue
                     source.getAttribute(tag)?.let { target.setAttribute(tag, it) }
                 }
                 target.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
@@ -570,5 +588,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             ExifInterface.TAG_GPS_ALTITUDE,
             ExifInterface.TAG_GPS_ALTITUDE_REF,
         )
+
+        private val GPS_TAGS = COPIED_EXIF_TAGS.filter { it.startsWith("GPS") }.toSet()
     }
 }

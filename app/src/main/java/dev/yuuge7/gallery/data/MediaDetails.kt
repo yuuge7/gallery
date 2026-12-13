@@ -1,10 +1,7 @@
 package dev.yuuge7.gallery.data
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
-import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,10 +23,7 @@ object MediaDetailsReader {
     }
 
     /** Location EXIF is redacted unless the original is requested with ACCESS_MEDIA_LOCATION. */
-    private fun originalUri(context: Context, item: MediaItem) =
-        if (item.externalUri == null &&
-            context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
-        ) MediaStore.setRequireOriginal(item.uri) else item.uri
+    private fun originalUri(context: Context, item: MediaItem) = Originals.uri(context, item)
 
     private fun readImage(context: Context, item: MediaItem): MediaDetails {
         val resolver = context.contentResolver

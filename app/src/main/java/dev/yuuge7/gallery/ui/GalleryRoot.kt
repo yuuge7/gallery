@@ -195,6 +195,29 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         else appState.openViewer(container.media.media, all, item)
     }
 
+    // A viewer that was open when Android ended the process: open it again on the same photo, if
+    // that is still there. An opened widget photo (above) wins.
+    LaunchedEffect(access) {
+        val restore = appState.viewerToRestore ?: return@LaunchedEffect
+        if (access == MediaAccess.None) return@LaunchedEffect
+        if (restore.trash) {
+            val trash = container.media.trash.filterNotNull().first()
+            val item = trash.firstOrNull { it.id == restore.id }
+            if (appState.viewerToRestore == restore && appState.viewer == null && item != null) {
+                appState.openViewer(container.media.trash, trash, item, ViewerMode.Trash)
+            }
+        } else {
+            val all = container.media.media.filterNotNull().first()
+            val timeline = container.timeline.filterNotNull().first()
+            val item = all.firstOrNull { it.id == restore.id }
+            if (appState.viewerToRestore == restore && appState.viewer == null && item != null) {
+                if (timeline.any { it.id == item.id }) appState.openViewer(container.timeline, timeline, item)
+                else appState.openViewer(container.media.media, all, item)
+            }
+        }
+        appState.viewerToRestore = null
+    }
+
     if (access == MediaAccess.None) {
         PermissionScreen(askedBefore = asked, blocked = blocked, onRequest = { launcher.launch(mediaPermissions()) })
         return

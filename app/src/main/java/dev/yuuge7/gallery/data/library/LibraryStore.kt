@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data.library
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
@@ -153,8 +154,15 @@ abstract class LibraryDao {
     @Query("SELECT * FROM not_duplicates")
     abstract fun observeNotDuplicates(): Flow<List<NotDuplicateEntity>>
 
+    /** Row ids of the pairs added; -1 for a pair that was already there. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    abstract suspend fun addNotDuplicates(rows: List<NotDuplicateEntity>)
+    abstract suspend fun addNotDuplicates(rows: List<NotDuplicateEntity>): List<Long>
+
+    @Delete
+    abstract suspend fun removeNotDuplicates(rows: List<NotDuplicateEntity>)
+
+    @Query("DELETE FROM not_duplicates")
+    abstract suspend fun clearNotDuplicates()
 }
 
 /** [colorRead]: the row has its [MediaInfoEntity.color], or the file couldn't be read at all. */

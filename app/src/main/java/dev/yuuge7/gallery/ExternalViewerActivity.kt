@@ -110,7 +110,7 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
 
 /** Capture (or else modification) time when the provider is MediaStore; 0 otherwise. */
 private fun captureTime(context: Context, uri: Uri): Long {
-    if (uri.authority != MediaStore.AUTHORITY) return 0
+    if (uri.authority?.substringAfterLast('@') != MediaStore.AUTHORITY) return 0
     return runCatching {
         context.contentResolver.query(
             uri, arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED), null, null, null
@@ -137,6 +137,9 @@ internal fun acceptsUri(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEM
  * read access ([Intent.FLAG_GRANT_READ_URI_PERMISSION]) only to a link it can read itself, so for
  * MediaStore links that flag is required. Other providers grant access themselves: without a grant
  * Gallery can't read their links anyway.
+ *
+ * An authority may carry a user prefix ("0@media"): Android strips it and still routes the link to
+ * MediaStore, so the prefix is ignored here too. Otherwise "content://0@media/..." would skip the check.
  */
 internal fun senderMayRead(authority: String?, flags: Int): Boolean =
-    authority != MediaStore.AUTHORITY || flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0
+    authority?.substringAfterLast('@') != MediaStore.AUTHORITY || flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0

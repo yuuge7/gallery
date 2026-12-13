@@ -39,6 +39,30 @@ class ViewerSession(
     val mode: ViewerMode,
 )
 
+/** What is kept of an open viewer across process death: the item it showed, and whether in the trash. */
+data class RestoredViewer(val id: Long, val trash: Boolean) {
+    fun encode(): String = "${if (trash) "trash" else "photo"}:$id"
+
+    companion object {
+        /** Null for a viewer of a file another app opened: that one isn't part of the library. */
+        fun of(session: ViewerSession, currentId: Long?): RestoredViewer? {
+            if (session.mode == ViewerMode.External) return null
+            val id = currentId ?: session.startId
+            return if (id > 0) RestoredViewer(id, session.mode == ViewerMode.Trash) else null
+        }
+
+        fun decode(value: String?): RestoredViewer? {
+            val kind = value?.substringBefore(':', "") ?: return null
+            val id = value.substringAfter(':').toLongOrNull()?.takeIf { it > 0 } ?: return null
+            return when (kind) {
+                "photo" -> RestoredViewer(id, trash = false)
+                "trash" -> RestoredViewer(id, trash = true)
+                else -> null
+            }
+        }
+    }
+}
+
 /** Window-space rects of grid cells on screen, so the viewer can grow out of and back into them. */
 class ThumbBounds {
     private val map = HashMap<Long, Rect>()
@@ -112,7 +136,15 @@ class AppState {
         viewer = ViewerSession(items, initial, start.id, mode)
     }
 
+    /**
+     * A viewer that was open when Android ended the process: reopened on [id] once the library is
+     * read again (see GalleryRoot). It then pages through the whole library (or the trash), since the
+     * list it was opened on can't be saved.
+     */
+    var viewerToRestore by mutableStateOf<RestoredViewer?>(null)
+
     fun closeViewer() {
+        viewerToRestore = null
         viewer = null
         viewerCurrentId = null
         viewerJumpTo = null
@@ -120,17 +152,24 @@ class AppState {
 
     companion object {
         /**
-         * Keeps the tab, the screens opened on top of it and the search text when Android ends the
-         * process in the background, so coming back doesn't start over on Photos. The viewer, editor
-         * and memory reel are not kept: they hold live lists and unsaved edits.
+         * Keeps the tab, the screens opened on top of it, the search text and the photo an open
+         * viewer shows when Android ends the process in the background, so coming back doesn't start
+         * over on Photos. The editor and memory reel are not kept: they hold unsaved edits and
+         * live lists.
          */
         val Saver: Saver<AppState, Any> = listSaver(
-            save = { state -> listOf(state.tab.name, state.searchQuery) + state.stack.map(RouteCodec::encode) },
+            save = { state ->
+                val viewer = state.viewer?.let { session -> RestoredViewer.of(session, state.viewerCurrentId) }
+                    ?: state.viewerToRestore
+                listOf(state.tab.name, state.searchQuery, viewer?.encode().orEmpty()) +
+                    state.stack.map(RouteCodec::encode)
+            },
             restore = { saved ->
                 AppState().apply {
                     tab = runCatching { Tab.valueOf(saved[0] as String) }.getOrDefault(Tab.Photos)
                     searchQuery = saved[1] as String
-                    saved.drop(2).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
+                    viewerToRestore = RestoredViewer.decode(saved.getOrNull(2) as? String)
+                    saved.drop(3).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
                 }
             },
         )

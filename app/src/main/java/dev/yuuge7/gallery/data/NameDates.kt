@@ -4,6 +4,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import kotlin.math.abs
 
 /**
  * The capture time a file name carries, for photos and videos with none in their metadata.
@@ -48,6 +49,34 @@ object NameDates {
             if (at >= EARLIEST_MS && at <= latest) return at
         }
         return null
+    }
+
+    /**
+     * When a library item was taken, in epoch millis: MediaStore's DATE_TAKEN ([storedMs]) when it is
+     * a real capture time, else the one read from the file's EXIF ([exifMs]), else the one in its
+     * [name], else its modified (or added) time. [modifiedSec] and [addedSec] are MediaStore seconds.
+     *
+     * A video MediaStore found no recording date in gets its file's modified time as DATE_TAKEN.
+     * After a phone change that is the day it was copied over, so it counts as no date at all and
+     * a date in the name ("VID_20190512_143015.mp4") wins.
+     */
+    fun captureTime(
+        storedMs: Long,
+        modifiedSec: Long,
+        addedSec: Long,
+        isVideo: Boolean,
+        exifMs: Long?,
+        name: String,
+        zone: ZoneId,
+        now: Long = System.currentTimeMillis(),
+    ): Long {
+        val fileTimeMs = (modifiedSec.takeIf { it > 0 } ?: addedSec) * 1000
+        val storedIsFileTime = isVideo && modifiedSec > 0 && abs(storedMs - modifiedSec * 1000) < 1000
+        if (storedMs > 0 && !storedIsFileTime) return storedMs
+        return exifMs?.takeIf { it > 0 }
+            ?: parse(name, zone, now)
+            ?: storedMs.takeIf { it > 0 }
+            ?: fileTimeMs
     }
 
     private const val DAY_MS = 24 * 60 * 60 * 1000L

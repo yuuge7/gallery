@@ -192,6 +192,18 @@ fun PersonScreen(personId: Long) {
                                         renaming = true
                                     },
                                 )
+                                person?.name?.let { name ->
+                                    DropdownMenuItem(
+                                        text = { Text("Remove name") },
+                                        onClick = {
+                                            menu = false
+                                            container.appScope.launch { people.rename(personId, "") }
+                                            actions.messageWithUndo("Name removed") {
+                                                container.appScope.launch { people.rename(personId, name) }
+                                            }
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Same person as…") },
                                     onClick = {
