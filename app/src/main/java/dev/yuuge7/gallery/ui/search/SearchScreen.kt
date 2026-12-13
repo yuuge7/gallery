@@ -131,6 +131,9 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     val total = running?.progress?.getInt(LabelIndexWorker.KEY_TOTAL, 0) ?: 0
 
     BackHandler(enabled = query.isNotEmpty() && selection.isEmpty()) { appState.searchQuery = "" }
+    // Back first clears a selection, as on every other grid (declared after GalleryRoot's tab
+    // handler, so it wins).
+    BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
 
     Scaffold(
         topBar = {

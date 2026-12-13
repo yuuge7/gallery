@@ -111,9 +111,14 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
         if (paused || held || !ready) return@LaunchedEffect
         val from = progress
         var start = -1L
+        var last = -1L
         while (progress < 1f) {
             withFrameNanos { now ->
                 if (start < 0) start = now
+                // No frames while the app is in the background: that gap doesn't count, or the slide
+                // would be skipped the moment the story is back on screen.
+                if (last >= 0 && now - last > MAX_FRAME_GAP_NS) start += now - last
+                last = now
                 progress = (from + (now - start) / 1_000_000f / SLIDE_MS).coerceAtMost(1f)
             }
         }
@@ -279,3 +284,6 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
         }
     }
 }
+
+/** A longer pause between two frames means the story was off screen. */
+private const val MAX_FRAME_GAP_NS = 250_000_000L

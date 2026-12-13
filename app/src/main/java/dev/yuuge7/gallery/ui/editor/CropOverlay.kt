@@ -74,10 +74,12 @@ object CropMath {
             CropHandle.Bottom -> b += dy
             else -> Unit
         }
-        l = l.coerceIn(0f, rr - MIN_SIZE)
-        t = t.coerceIn(0f, b - MIN_SIZE)
-        rr = rr.coerceIn(l + MIN_SIZE, 1f)
-        b = b.coerceIn(t + MIN_SIZE, 1f)
+        // A side can be shorter than MIN_SIZE already (a thin ratio crop kept through Rotate): the
+        // ranges must never be empty, or coerceIn throws mid-drag.
+        l = l.coerceIn(0f, max(0f, rr - MIN_SIZE))
+        t = t.coerceIn(0f, max(0f, b - MIN_SIZE))
+        rr = rr.coerceIn(min(l + MIN_SIZE, 1f), 1f)
+        b = b.coerceIn(min(t + MIN_SIZE, 1f), 1f)
         return Rect(l, t, rr, b)
     }
 

@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -115,6 +118,7 @@ fun VideoEditorScreen(
     var progress by remember { mutableStateOf<Float?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf(false) }
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
     // The export is done and the copy is being written into the library: too late to cancel.
@@ -129,6 +133,11 @@ fun VideoEditorScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                // A black preview alone wouldn't say why; saving would fail the same way.
+                previewError = true
+            }
         }
         player.addListener(listener)
         onDispose {
@@ -136,6 +145,10 @@ fun VideoEditorScreen(
             player.release()
             transformer?.cancel()
         }
+    }
+    // Home or screen off: the preview must not keep playing with nothing on screen to stop it.
+    LifecycleResumeEffect(player) {
+        onPauseOrDispose { player.pause() }
     }
     val startMs = (start * duration).toLong()
     val endMs = (end * duration).toLong()
@@ -217,6 +230,17 @@ fun VideoEditorScreen(
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (previewError) {
+                Text(
+                    "Can't play this video",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                )
+            }
         }
         Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

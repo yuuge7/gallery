@@ -121,8 +121,9 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 }
                 val expectedEnd = copiedBytes + item.size.coerceAtLeast(1)
                 if (input != null) {
-                    zip.putNextEntry(ZipEntry(names[i]).apply { lastModifiedTime = FileTime.fromMillis(item.dateTaken) })
                     input.use {
+                        // Inside use: a failed header write (disk full) must still close the source.
+                        zip.putNextEntry(ZipEntry(names[i]).apply { lastModifiedTime = FileTime.fromMillis(item.dateTaken) })
                         while (true) {
                             if (isStopped) throw kotlinx.coroutines.CancellationException("Stopped")
                             val n = try {

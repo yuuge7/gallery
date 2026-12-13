@@ -79,7 +79,9 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
                 val todo = images.filter { indexed[it.id] != it.dateModified }
                 if (todo.isEmpty()) {
-                    cluster(dao)
+                    // Every photo in the library is scanned: rows still marked for a re-scan belong
+                    // to photos in the trash, which must not hold the regroup back for 30 days.
+                    cluster(dao, allScanned = true)
                     return Result.success()
                 }
                 val d = detector ?: newDetector().also { detector = it }
@@ -240,7 +242,8 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private val failures = Attempts()
 
         /** Assigns ungrouped faces to people, then merges people that turned out to be the same. */
-        suspend fun cluster(dao: FaceDao, unclear: Boolean = true) = lock.withLock { clusterLocked(dao, unclear) }
+        suspend fun cluster(dao: FaceDao, unclear: Boolean = true, allScanned: Boolean = false) =
+            lock.withLock { clusterLocked(dao, unclear, allScanned) }
 
         /** Bump when detection changes enough that every photo should be scanned again. */
         const val DETECTION_VERSION = 2L
@@ -258,9 +261,10 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
          * [unclear] = false skips blurry faces still waiting for a person: they rarely fit anyone
          * and re-scoring them against everyone every 25 photos adds up; the end of a pass does it.
          */
-        internal suspend fun clusterLocked(dao: FaceDao, unclear: Boolean = true) {
+        internal suspend fun clusterLocked(dao: FaceDao, unclear: Boolean = true, allScanned: Boolean = false) {
             // Regroup once a pending re-scan is through, so it sees how sharp every face is.
-            if ((dao.meta(KEY_GROUPING) ?: 0L) < GROUPING_VERSION && dao.pendingRescans() == 0) {
+            // [allScanned]: every photo outside the trash is done, whatever is still marked.
+            if ((dao.meta(KEY_GROUPING) ?: 0L) < GROUPING_VERSION && (allScanned || dao.pendingRescans() == 0)) {
                 regroupLocked(dao)
                 dao.setMeta(FaceMetaEntity(KEY_GROUPING, GROUPING_VERSION))
                 return

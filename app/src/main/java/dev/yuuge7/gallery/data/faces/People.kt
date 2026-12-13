@@ -25,6 +25,10 @@ class People(
     private val media: StateFlow<List<MediaItem>?>,
     private val enabled: Flow<Boolean>,
     scope: CoroutineScope,
+    /** Called after people were hidden, merged, reset or deleted (the People widget shows them). */
+    private val onChanged: () -> Unit = {},
+    /** Called after [from] was merged into [into]: widgets that showed [from] follow the merge. */
+    private val onMerged: (from: Long, into: Long) -> Unit = { _, _ -> },
 ) {
     private val dao = db.faceDao()
 
@@ -100,9 +104,15 @@ class People(
         dao.rename(personId, name.trim().ifEmpty { null })
     }
 
-    suspend fun setHidden(personId: Long, hidden: Boolean) = dao.setHidden(personId, hidden)
+    suspend fun setHidden(personId: Long, hidden: Boolean) {
+        dao.setHidden(personId, hidden)
+        onChanged()
+    }
 
-    suspend fun unhideAll() = dao.unhideAll()
+    suspend fun unhideAll() {
+        dao.unhideAll()
+        onChanged()
+    }
 
     /** Moves everyone in [from] into [into]; a name on either side survives. */
     suspend fun merge(from: Long, into: Long) = lock.withLock {
@@ -111,6 +121,8 @@ class People(
             dao.merge(from, into)
             if (names[into] == null && names[from] != null) dao.rename(into, names[from])
             recompute(into)
+            onMerged(from, into)
+            onChanged()
         }
     }
 
@@ -128,12 +140,18 @@ class People(
      * Deletes everything face grouping stored on the device: faces (their embeddings), people,
      * names and "not this person" answers. Turning the setting on again starts from scratch.
      */
-    suspend fun deleteAll() = lock.withLock { FaceIndexWorker.writeLock.withLock { dao.deleteAll() } }
+    suspend fun deleteAll() {
+        lock.withLock { FaceIndexWorker.writeLock.withLock { dao.deleteAll() } }
+        onChanged()
+    }
 
     /** Forgets all groups and names, then regroups the faces already found. */
-    suspend fun reset() = lock.withLock {
-        dao.resetPeople()
-        withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
+    suspend fun reset() {
+        lock.withLock {
+            dao.resetPeople()
+            withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
+        }
+        onChanged()
     }
 
     private suspend fun recompute(personId: Long) {

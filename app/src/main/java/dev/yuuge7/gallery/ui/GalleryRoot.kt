@@ -178,7 +178,8 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         }
     }
     LaunchedEffect(Unit) {
-        if (access == MediaAccess.None) launcher.launch(mediaPermissions())
+        // Not again after the user said no (restored after process death): the screen offers it.
+        if (access == MediaAccess.None && !asked) launcher.launch(mediaPermissions())
     }
 
     // Opened from a widget: show that photo once the library is read. Each tap is its own request
@@ -191,8 +192,12 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         val all = container.media.media.filterNotNull().first()
         handled = request.token
         val item = all.firstOrNull { it.id == request.mediaId } ?: run {
-            // Deleted or moved since the widget drew it: say so rather than open nothing.
-            appState.snackbar.showSnackbar("That photo is no longer on this device")
+            // Deleted or moved since the widget drew it: say so rather than open nothing. With
+            // access to selected photos only, it may just not be one of them.
+            appState.snackbar.showSnackbar(
+                if (access == MediaAccess.Partial) "That photo isn't one of the photos Gallery may see"
+                else "That photo is no longer on this device"
+            )
             return@LaunchedEffect
         }
         val timeline = container.timeline.filterNotNull().first()

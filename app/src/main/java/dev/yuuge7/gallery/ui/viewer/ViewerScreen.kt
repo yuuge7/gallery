@@ -160,6 +160,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     val pager = rememberPagerState(initialPage = startIndex) { items.size }
     var currentId by remember { mutableLongStateOf(session.startId) }
     val current = items.firstOrNull { it.id == currentId } ?: items.getOrNull(pager.currentPage.coerceAtMost(items.lastIndex))
+    // Gesture handlers keep the lambdas of the composition they started in: read the item via this.
+    val latestCurrent by rememberUpdatedState(current)
 
     var chrome by remember { mutableStateOf(true) }
     var slideshow by remember { mutableStateOf(false) }
@@ -170,6 +172,19 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var renaming by remember { mutableStateOf(false) }
     var albumPicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // The item a dialog or sheet was opened for. It acts on that item, never on a neighbour that
+    // became current because the item left the list (trash emptied, deleted by another app).
+    var actionTargetId by remember { mutableLongStateOf(-1L) }
+    val actionTarget = items.firstOrNull { it.id == actionTargetId }
+    val dialogOpen = folderPicker != null || renaming || albumPicker || confirmDelete
+    LaunchedEffect(dialogOpen, actionTarget == null) {
+        if (dialogOpen && actionTarget == null) {
+            folderPicker = null
+            renaming = false
+            albumPicker = false
+            confirmDelete = false
+        }
+    }
 
     // Entry / exit animation: grows out of the grid cell, shrinks back into it.
     val progress = remember { Animatable(0f) }
@@ -206,7 +221,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                 appState.photosRevealId = null
                 delay(if (leaving) 280 else 32)
             }
-            heroFrom = current?.let { appState.thumbBounds[it.id] }
+            heroFrom = latestCurrent?.let { appState.thumbBounds[it.id] }
             progress.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
             onClosed()
         }
@@ -350,7 +365,11 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         position = player.currentPosition
     }
     LifecycleResumeEffect(player) {
-        onPauseOrDispose { player.pause() }
+        onPauseOrDispose {
+            player.pause()
+            // A paused motion clip would cover the photo with a frozen frame after returning.
+            motionPlaying = false
+        }
     }
     val view = LocalView.current
     DisposableEffect(playing, slideshow) {
@@ -583,18 +602,22 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                 }
                                 MenuItem("Add to album", Icons.Outlined.PhotoAlbum) {
                                     menuOpen = false
+                                    actionTargetId = current.id
                                     albumPicker = true
                                 }
                                 MenuItem("Copy to folder", Icons.Outlined.ContentCopy) {
                                     menuOpen = false
+                                    actionTargetId = current.id
                                     folderPicker = false
                                 }
                                 MenuItem("Move to folder", Icons.AutoMirrored.Outlined.DriveFileMove) {
                                     menuOpen = false
+                                    actionTargetId = current.id
                                     folderPicker = true
                                 }
                                 MenuItem("Rename", Icons.Outlined.DriveFileRenameOutline) {
                                     menuOpen = false
+                                    actionTargetId = current.id
                                     renaming = true
                                 }
                             }
@@ -664,7 +687,10 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                             ViewerMode.Trash -> {
                                 BottomAction(Icons.Outlined.RestoreFromTrash, "Restore") { actions.restore(listOf(current)) }
                                 BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
-                                BottomAction(Icons.Outlined.DeleteForever, "Delete") { confirmDelete = true }
+                                BottomAction(Icons.Outlined.DeleteForever, "Delete") {
+                                    actionTargetId = current.id
+                                    confirmDelete = true
+                                }
                             }
                             ViewerMode.External -> {
                                 // A file:// link can't be handed to another app (Android blocks it).
@@ -685,36 +711,37 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     }
     folderPicker?.let { move ->
         val albums by container.media.albums.collectAsState()
-        if (current != null) {
+        val target = actionTarget
+        if (target != null) {
             FolderPickerSheet(
-                albums = albums.filter { it.bucketId != current.bucketId },
-                items = listOf(current),
+                albums = albums.filter { it.bucketId != target.bucketId },
+                items = listOf(target),
                 initialMove = move,
                 onDismiss = { folderPicker = null },
                 onPick = { path, doMove ->
                     folderPicker = null
-                    if (doMove) actions.moveTo(listOf(current), path) else actions.copyTo(listOf(current), path)
+                    if (doMove) actions.moveTo(listOf(target), path) else actions.copyTo(listOf(target), path)
                 },
             )
         }
     }
-    if (albumPicker && current != null) {
-        AlbumPickerSheet(listOf(current), onDismiss = { albumPicker = false })
+    if (albumPicker && actionTarget != null) {
+        AlbumPickerSheet(listOf(actionTarget), onDismiss = { albumPicker = false })
     }
-    if (renaming && current != null) {
+    if (renaming && actionTarget != null) {
         TextInputDialog(
             title = "Rename",
-            initial = current.baseName,
+            initial = actionTarget.baseName,
             confirm = "Rename",
             onDismiss = { renaming = false },
             error = { MediaActions.nameError(it) },
             onConfirm = {
                 renaming = false
-                actions.rename(current, it)
+                actions.rename(actionTarget, it)
             },
         )
     }
-    if (confirmDelete && current != null) {
+    if (confirmDelete && actionTarget != null) {
         ConfirmDialog(
             title = "Delete permanently?",
             text = "This item will be deleted from your device. This can't be undone.",
@@ -722,7 +749,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 confirmDelete = false
-                actions.deleteForever(listOf(current))
+                actions.deleteForever(listOf(actionTarget))
             },
         )
     }

@@ -139,7 +139,7 @@ abstract class FaceDao {
     @Query(
         """
         SELECT DISTINCT f.mediaId AS mediaId, p.name AS name FROM faces f JOIN people p ON p.id = f.personId
-        WHERE p.name IS NOT NULL AND f.excluded = 0
+        WHERE p.name IS NOT NULL AND p.hidden = 0 AND f.excluded = 0
         """
     )
     abstract suspend fun namedMedia(): List<NamedMedia>

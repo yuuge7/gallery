@@ -47,10 +47,19 @@ class AppContainer(private val context: Context) {
         .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
         .build()
 
-    val searchIndex = SearchIndex(searchDb, media.media, settings.loaded.map { it.labelIndexing }.distinctUntilChanged(), appScope)
-    val people = People(searchDb, media.media, settings.loaded.map { it.faceGrouping }.distinctUntilChanged(), appScope)
+    // Settings really read from disk: after a read failure the defaults (indexing on) would show
+    // labels, people and text the user switched off until a retry succeeds.
+    val searchIndex = SearchIndex(searchDb, media.media, settings.fromDisk.map { it.labelIndexing }.distinctUntilChanged(), appScope)
+    val people = People(
+        searchDb,
+        media.media,
+        settings.fromDisk.map { it.faceGrouping }.distinctUntilChanged(),
+        appScope,
+        onChanged = { PhotoWidgets.refreshSoon(context) },
+        onMerged = { from, into -> PhotoWidgets.personMerged(context, from, into) },
+    )
 
-    val library = Library(searchDb, media.media, settings.loaded.map { it.labelIndexing }.distinctUntilChanged(), appScope) {
+    val library = Library(searchDb, media.media, settings.fromDisk.map { it.labelIndexing }.distinctUntilChanged(), appScope) {
         PhotoWidgets.refreshSoon(context)
     }
 

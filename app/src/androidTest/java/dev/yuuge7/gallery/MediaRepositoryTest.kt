@@ -323,4 +323,24 @@ class MediaRepositoryTest {
             image.delete()
         }
     }
+
+    @Test
+    fun aPhotoMissingFromTheLibraryListIsOnlyGoneWhenMediaStoreHasNoRowForIt() = runBlocking {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // Granting never ends the process (only revoking does): full access, so the check runs.
+        automation.grantRuntimePermission(context.packageName, android.Manifest.permission.READ_MEDIA_IMAGES)
+        automation.grantRuntimePermission(context.packageName, android.Manifest.permission.READ_MEDIA_VIDEO)
+        val kept = photo()
+        val trashed = photo(name = "$tag-trashed.jpg")
+        resolver.update(trashed.uri, ContentValues().apply { put(MediaColumns.IS_TRASHED, 1) }, null, null)
+        try {
+            val neverExisted = Long.MAX_VALUE - 1
+            // Neither is in the (stale, empty) list read before: one is live now, one in the trash.
+            assertEquals(listOf(neverExisted), repo.goneIds(listOf(kept.id, trashed.id, neverExisted), emptyList()))
+        } finally {
+            // Out of the trash again, so cleanUp (which doesn't see trashed rows) removes it.
+            val args = android.os.Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+            resolver.update(trashed.uri, ContentValues().apply { put(MediaColumns.IS_TRASHED, 0) }, args)
+        }
+    }
 }

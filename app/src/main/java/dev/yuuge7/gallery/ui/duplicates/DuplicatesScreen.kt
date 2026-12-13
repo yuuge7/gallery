@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +96,9 @@ fun DuplicatesScreen() {
     // Drop marks of photos no longer shown (trashed, or their group dismissed).
     val shown = remember(list) { list.orEmpty().flatMap { g -> g.items.map { it.id } }.toHashSet() }
     val live = marked.filterTo(HashSet()) { it in shown }
+    // Forget them too: a group that comes back later (regrouped after new photos) must not show
+    // old picks as marked again.
+    LaunchedEffect(shown) { if (list != null && live.size != marked.size) marked = live }
     BackHandler(enabled = live.isNotEmpty()) { marked = emptySet() }
 
     Scaffold(

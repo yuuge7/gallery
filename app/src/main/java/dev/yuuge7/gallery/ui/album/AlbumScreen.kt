@@ -373,7 +373,11 @@ fun TrashScreen() {
             onDismiss = { confirm = null },
             onConfirm = {
                 confirm = null
-                actions.deleteForever(toDelete) { selection = emptySet() }
+                // Only what is still in the trash now: an item restored while the dialog was open
+                // (by another app, or the system) is back in the library and must not be erased.
+                val stillTrashed = container.media.trash.value.orEmpty().mapTo(HashSet()) { it.id }
+                val now = toDelete.filter { it.id in stillTrashed }
+                if (now.isNotEmpty()) actions.deleteForever(now) { selection = emptySet() }
             },
         )
     }

@@ -68,18 +68,20 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             var done = finished.size
             var lastReport = 0L
 
-            // Written down at once, without suspending first: a copy that finished must be counted
+            // Written down without a cancellable suspension first: a copy that finished must be counted
             // even when the work is being cancelled right now.
             suspend fun record(id: Long, success: Boolean, created: Long?) {
-                doneFile.appendText(DoneLog.line(id, success, created))
                 // Moved as a copy (into Download/): the photo has a new id. Its albums and "not
-                // duplicates" answers follow it, before the old id is forgotten as deleted.
+                // duplicates" answers follow it, before the old id is forgotten as deleted. Done
+                // before the line is written: killed in between, the rerun must still carry them
+                // over (the original is already deleted), and doing it twice changes nothing.
                 if (success && created != null) {
                     withContext(NonCancellable) {
                         runCatching { container.library.replaced(id, created) }
                             .onFailure { Log.w(TAG, "Couldn't carry albums over to $created", it) }
                     }
                 }
+                doneFile.appendText(DoneLog.line(id, success, created))
                 finished += id
                 done++
                 if (success) ok++

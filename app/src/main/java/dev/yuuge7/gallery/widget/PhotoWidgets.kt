@@ -122,6 +122,15 @@ object PhotoWidgets {
         )
     }
 
+    /** People widgets that showed [from] show [into] instead: the user merged the two. */
+    fun personMerged(context: Context, from: Long, into: Long) {
+        for (id in allIds(context)) {
+            val config = WidgetStore.get(context, id) ?: continue
+            if (config.kind != WidgetKind.People || from !in config.people) continue
+            WidgetStore.put(context, id, config.copy(people = config.people.map { if (it == from) into else it }.distinct()))
+        }
+    }
+
     fun unschedule(context: Context) = WorkManager.getInstance(context).cancelUniqueWork("widget-periodic")
 
     /**
@@ -184,11 +193,17 @@ object PhotoWidgets {
                 if (attempt > 0) break
                 val text = when (config.kind) {
                     WidgetKind.Memories -> "Your memories will show up here"
-                    WidgetKind.People -> if (config.photos.isNotEmpty()) "The photos you picked are gone. Tap to pick others" else "No photos of this person yet"
+                    WidgetKind.People -> when {
+                        !(context.applicationContext as GalleryApp).container.settings.settings.value.faceGrouping -> "Turn on \"Group similar faces\" in Gallery's settings"
+                        !peopleShown(context, config) -> "The people you chose are hidden or gone. Tap to choose others"
+                        config.photos.isNotEmpty() -> "The photos you picked are gone. Tap to pick others"
+                        else -> "No photos of this person yet"
+                    }
                     // A folder whose photos were all deleted or moved ends here too: offer another.
                     WidgetKind.Album -> "This album is empty. Tap to choose another"
                 }
-                val setup = (config.kind == WidgetKind.People && config.photos.isNotEmpty()) || config.kind == WidgetKind.Album
+                val setup = (config.kind == WidgetKind.People && (config.photos.isNotEmpty() || !peopleShown(context, config))) ||
+                    config.kind == WidgetKind.Album
                 show(context, manager, id, null, null, text, setup = setup)
                 return
             }
@@ -198,6 +213,13 @@ object PhotoWidgets {
         }
         // Unreadable though MediaStore still lists it: say so, never a blank frame.
         show(context, manager, id, null, null, "Can't show this photo right now")
+    }
+
+    /** Whether any person a People widget shows is still there and not hidden. */
+    private suspend fun peopleShown(context: Context, config: WidgetConfig): Boolean {
+        val container = (context.applicationContext as GalleryApp).container
+        val shown = runCatching { container.searchDb.faceDao().peopleRows() }.getOrNull() ?: return true
+        return shown.any { !it.hidden && it.id in config.people }
     }
 
     private suspend fun albumExists(context: Context, albumId: Long): Boolean =
@@ -230,7 +252,12 @@ object PhotoWidgets {
             }
             WidgetKind.People -> {
                 if (config.people.isEmpty()) return null
-                val wanted = config.people.toSet()
+                // Face grouping switched off, or a chosen person hidden or gone (merged, reset): their
+                // photos are no longer shown anywhere in the app, so not on the home screen either.
+                if (!container.settings.settings.value.faceGrouping) return null
+                val shownPeople = container.searchDb.faceDao().peopleRows().filter { !it.hidden }.mapTo(HashSet()) { it.id }
+                val wanted = config.people.filterTo(HashSet()) { it in shownPeople }
+                if (wanted.isEmpty()) return null
                 val links = container.searchDb.faceDao().personMedia().filter { it.personId in wanted }
                 val byMedia = links.groupBy({ it.mediaId }, { it.personId })
                 val picked = config.photos.toSet()
@@ -240,7 +267,7 @@ object PhotoWidgets {
                 val item = choose(pool)
                 val names = withTimeoutOrNull(5_000) { container.people.loaded.filterNotNull().first() }.orEmpty().associate { it.id to it.name }
                 // A picked photo whose face is no longer linked still gets the chosen people's names.
-                val shown = byMedia[item.id] ?: config.people
+                val shown = byMedia[item.id] ?: wanted
                 val title = shown.mapNotNull { names[it] }.distinct().joinToString(" & ").ifEmpty { "People" }
                 Pick(item, title, date(item))
             }

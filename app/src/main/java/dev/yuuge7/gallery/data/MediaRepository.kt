@@ -240,6 +240,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     /**
      * Which of [known] ids (rows an index holds) are really gone from the device, given the [live]
      * library. Items in the trash are not gone: restoring one must find its labels and people again.
+     * Neither are pending rows (another app rewriting one must keep its labels, names and albums), nor
+     * one restored from the trash after [live] was read: each missing id is looked up again.
      * A failed query reports nothing gone, and so does any check while storage isn't mounted or access
      * isn't full (storage not ready, access lost or cut down to selected photos): the index is kept.
      */
@@ -247,38 +249,32 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         GoneIds.find(
             known = known,
             live = live.mapTo(HashSet()) { it.id },
-            // Pending rows are left out of the library, but they aren't deleted: one another app is
-            // rewriting right now must keep its labels, names and albums.
-            trashed = {
-                withContext(Dispatchers.IO) {
-                    val trash = load(trashed = true) ?: return@withContext null
-                    val pending = pendingIds() ?: return@withContext null
-                    trash.mapTo(HashSet()) { it.id }.apply { addAll(pending) }
-                }
-            },
+            present = { missing -> withContext(Dispatchers.IO) { presentIds(missing) } },
             fullyReadable = ::libraryFullyReadable,
         )
 
-    /** Ids of photos and videos still being written (IS_PENDING), trashed or not; null when the query failed. */
-    private fun pendingIds(): Set<Long>? {
-        val args = Bundle().apply {
-            putString(
-                ContentResolver.QUERY_ARG_SQL_SELECTION,
-                "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
-            )
-            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
-            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
-        }
-        return try {
-            val ids = HashSet<Long>()
-            resolver.query(FILES_URI, arrayOf(FileColumns._ID), args, null)?.use { c ->
-                while (c.moveToNext()) ids += c.getLong(0)
+    /** Which of [ids] MediaStore still has, trashed or pending included; null when a query failed. */
+    private fun presentIds(ids: List<Long>): Set<Long>? {
+        val found = HashSet<Long>()
+        for (chunk in ids.chunked(500)) {
+            val args = Bundle().apply {
+                putString(
+                    ContentResolver.QUERY_ARG_SQL_SELECTION,
+                    "${FileColumns._ID} IN (${chunk.joinToString(",")})"
+                )
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
             }
-            ids
-        } catch (e: Exception) {
-            Log.w(TAG, "Pending query failed", e)
-            null
+            try {
+                resolver.query(FILES_URI, arrayOf(FileColumns._ID), args, null)?.use { c ->
+                    while (c.moveToNext()) found += c.getLong(0)
+                } ?: return null
+            } catch (e: Exception) {
+                Log.w(TAG, "Presence query failed", e)
+                return null
+            }
         }
+        return found
     }
 
     private fun libraryFullyReadable(): Boolean =
