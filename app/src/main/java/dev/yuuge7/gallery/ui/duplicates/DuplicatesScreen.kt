@@ -60,6 +60,7 @@ import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatSize
 import dev.yuuge7.gallery.data.library.DuplicateGroup
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.liveItems
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
@@ -67,7 +68,6 @@ import dev.yuuge7.gallery.ui.common.SelectionBottomBar
 import dev.yuuge7.gallery.ui.common.BarAction
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.places.rememberInfoProgress
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -211,7 +211,7 @@ fun DuplicatesScreen() {
                         group = group,
                         marked = live,
                         onToggle = { id -> marked = if (id in live) live - id else live + id },
-                        onOpen = { item -> appState.openViewer(flowOf(group.items), group.items, item) },
+                        onOpen = { item -> appState.openViewer(liveItems(container.media.media, group.items), group.items, item) },
                         onKeepBest = {
                             // Favorites are never picked for you (see the note above), like "Select all but the best".
                             val others = group.items.drop(1).filter { !it.isFavorite }.map { it.id }

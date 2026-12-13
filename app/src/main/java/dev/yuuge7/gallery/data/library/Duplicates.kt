@@ -192,6 +192,10 @@ object DuplicateFinder {
     const val SIMILAR_DISTANCE = 10
     const val BURST_MS = 60_000L
 
+    /** Band buckets bigger than this compare each photo only with its [BIG_BUCKET_WINDOW] hash neighbours. */
+    private const val MAX_BUCKET = 2_000
+    private const val BIG_BUCKET_WINDOW = 64
+
     /**
      * Groups photos that look alike. Nothing is decided here: the caller shows the groups and the
      * user chooses what, if anything, goes to the trash. [notDuplicates] are pairs the user said
@@ -260,8 +264,13 @@ object DuplicateFinder {
             val buckets = HashMap<Long, MutableList<Int>>()
             for (i in photos.indices) buckets.getOrPut((hash[i] ushr (band * 13)) and 0x1FFF) { ArrayList() } += i
             for (bucket in buckets.values) {
-                if (bucket.size < 2 || bucket.size > 2_000) continue
-                for (x in bucket.indices) for (y in x + 1 until bucket.size) {
+                if (bucket.size < 2) continue
+                // A huge bucket (many flat or same-layout frames share a band) would cost n² checks:
+                // there only photos next to each other in full-hash order are compared, which still
+                // finds copies (near-equal hashes sort together) instead of skipping the bucket.
+                val big = bucket.size > MAX_BUCKET
+                if (big) bucket.sortBy { hash[it] }
+                for (x in bucket.indices) for (y in x + 1 until (if (big) minOf(bucket.size, x + 1 + BIG_BUCKET_WINDOW) else bucket.size)) {
                     val i = bucket[x]
                     val j = bucket[y]
                     if (ImageHash.distance(hash[i], hash[j]) > EXACT_DISTANCE) continue

@@ -16,6 +16,7 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.ML_MIN_PX
+import dev.yuuge7.gallery.data.Attempts
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
@@ -81,9 +82,11 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // Unreadable or broken file: record it with no labels, so every later pass doesn't
-                // try it again. An edit (new dateModified) gets it another look.
+                // Unreadable or broken file: after a few tries, record it with no labels so every
+                // later pass doesn't try it again. A passing failure gets another try on the next
+                // pass. An edit (new dateModified) gets it another look.
                 Log.w(TAG, "Labeling failed for ${item.id}", e)
+                if (!failures.failed(item.id, item.dateModified)) return@forEachIndexed
                 emptyList()
             }
             // Checked under the lock "Turn off and delete" takes, so no label lands after the wipe.
@@ -110,6 +113,8 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
          * setting is off, so a worker still finishing a photo can't write it back afterwards.
          */
         val writeLock = Mutex()
+
+        private val failures = Attempts()
 
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<LabelIndexWorker>()

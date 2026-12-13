@@ -25,6 +25,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filterNotNull
@@ -165,6 +166,9 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             .build()
         try {
             setForeground(ForegroundInfo(progressId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+        } catch (e: CancellationException) {
+            // Cancelled meanwhile (the user's Cancel, or the system): stop, don't carry on.
+            throw e
         } catch (e: Exception) {
             // Started while the app was in the background: keep going as a plain worker.
             Log.w(TAG, "No foreground service", e)
@@ -268,12 +272,14 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 object ArchiveNames {
     /**
      * Zip entry names, one per input, unique ignoring case (USB sticks are usually FAT/exFAT):
-     * a second "IMG_1.jpg" becomes "IMG_1 (2).jpg". Path separators are replaced.
+     * a second "IMG_1.jpg" becomes "IMG_1 (2).jpg". Path separators, characters Windows refuses
+     * (a drive "C:", control characters) and the names "." and ".." are replaced, so no extractor
+     * can be led to write outside the folder it unpacks into.
      */
     fun unique(names: List<String>): List<String> {
         val used = HashSet<String>()
         return names.map { raw ->
-            val clean = raw.replace('/', '_').replace('\\', '_').ifBlank { "file" }
+            val clean = raw.replace(UNSAFE, "_").trim().takeUnless { it.isEmpty() || it.all { c -> c == '.' } } ?: "file"
             val dot = clean.lastIndexOf('.')
             val base = if (dot > 0) clean.substring(0, dot) else clean
             val ext = if (dot > 0) clean.substring(dot) else ""
@@ -286,6 +292,8 @@ object ArchiveNames {
             candidate
         }
     }
+
+    private val UNSAFE = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
 }
 
 /** Reading a source file failed (not writing the zip). */

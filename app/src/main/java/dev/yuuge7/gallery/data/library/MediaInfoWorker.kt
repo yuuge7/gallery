@@ -24,6 +24,7 @@ import dev.yuuge7.gallery.GalleryApp
 import dev.yuuge7.gallery.data.MediaDetailsReader
 import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.Attempts
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
 import dev.yuuge7.gallery.ui.mediaAccess
@@ -126,8 +127,11 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.w(TAG, "Reading ${item.id} failed", e)
-                MediaInfoEntity(item.id, item.dateModified, 0L, -1f, null, null, null, null, null, textScanned = !item.isVideo)
+                // A passing failure is tried again on the next pass; [read] has counted its own.
+                // After a few, the row is written empty so it isn't read on every pass.
+                if (e !is RetryLater) Log.w(TAG, "Reading ${item.id} failed", e)
+                if (e is RetryLater || !failures.failed(item.id, item.dateModified)) null
+                else MediaInfoEntity(item.id, item.dateModified, 0L, -1f, null, null, null, null, null, textScanned = !item.isVideo)
             }
             if (row != null) batch += row
             if (batch.size + colors.size >= BATCH) flush()
@@ -156,7 +160,12 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             } finally {
                 thumb.recycle()
             }
-        }.onFailure { if (it is CancellationException) throw it }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            // Without its thumbnail the photo has no hash and would never be checked for copies.
+            Log.w(TAG, "Thumbnail of ${item.id} unreadable", it)
+            if (!failures.failed(item.id, item.dateModified)) throw RetryLater()
+        }
         val (lat, lon) = if (location) position(item) ?: (null to null) else (null to null)
         val place = if (lat != null && lon != null) places?.nearest(lat, lon) else null
         val text = if (recognizer != null && !item.isVideo) readTextOf(item, recognizer) else null
@@ -248,6 +257,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
     companion object {
         private const val TAG = "MediaInfoWorker"
+        private val failures = Attempts()
         const val WORK_NAME = "media-info"
         const val KEY_DONE = "done"
         const val KEY_TOTAL = "total"
@@ -280,3 +290,6 @@ object TextCleaner {
         return words.joinToString(" ").take(MAX_CHARS)
     }
 }
+
+/** Reading a photo failed in a way worth another try on a later pass: nothing is written for it. */
+private class RetryLater : Exception()

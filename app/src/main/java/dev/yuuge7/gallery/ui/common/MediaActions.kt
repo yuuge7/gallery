@@ -566,11 +566,12 @@ class MediaActions internal constructor(
         const val MAX_PER_REQUEST = 2000
 
         /**
-         * A file or folder name MediaStore accepts and shows: no path or reserved characters, and no
-         * leading dot (a hidden file or folder that would vanish from every gallery).
+         * A file or folder name MediaStore accepts and shows: no path or reserved characters, no
+         * leading dot (a hidden file or folder that would vanish from every gallery) and no trailing
+         * one ("photo." would be saved as "photo..jpg"; Windows drops it when the file is copied over).
          */
         fun cleanFileName(raw: String): String =
-            raw.replace(RESERVED, "").trim().trimStart('.').trim()
+            raw.replace(RESERVED, "").trim().trim('.').trim()
 
         /**
          * Longest name the user may type, in UTF-8 bytes. Android allows 255 per file or folder name;

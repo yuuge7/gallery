@@ -17,6 +17,7 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import dev.yuuge7.gallery.GalleryApp
+import dev.yuuge7.gallery.data.Attempts
 import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.await
@@ -104,13 +105,15 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                                     null
                                 }
                                 // A failed scan (unreadable file, out of memory) keeps the faces found
-                                // before, with their people; it is only marked done so it isn't retried
-                                // on every pass. An edit (new dateModified) gets it another look.
+                                // before, with their people. A passing failure is tried again on the next
+                                // pass; after a few it is only marked done so it isn't retried on every
+                                // pass. An edit (new dateModified) gets it another look.
+                                val giveUp = faces == null && failures.failed(item.id, item.dateModified)
                                 // Checked under the lock "Turn off and delete" takes, so nothing lands after the wipe.
                                 writeLock.withLock {
                                     if (enabled()) {
                                         if (faces != null) dao.replace(item.id, item.dateModified, faces)
-                                        else dao.markIndexed(item.id, item.dateModified)
+                                        else if (giveUp) dao.markIndexed(item.id, item.dateModified)
                                     }
                                 }
                                 val n = done.incrementAndGet()
@@ -233,6 +236,8 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
          * off, so a scan still finishing can't write its faces back afterwards.
          */
         val writeLock = Mutex()
+
+        private val failures = Attempts()
 
         /** Assigns ungrouped faces to people, then merges people that turned out to be the same. */
         suspend fun cluster(dao: FaceDao, unclear: Boolean = true) = lock.withLock { clusterLocked(dao, unclear) }

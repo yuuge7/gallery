@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.data.faces
 
+import dev.yuuge7.gallery.data.retrying
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.search.SearchDatabase
 import dev.yuuge7.gallery.data.throttledQuery
@@ -63,7 +64,7 @@ class People(
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     fun mediaOf(personId: Long): Flow<List<MediaItem>?> =
-        combine(dao.observePersonMedia(personId), media) { ids, items ->
+        combine(dao.observePersonMedia(personId).retrying(), media) { ids, items ->
             val set = ids.toHashSet()
             items?.filter { it.id in set }
         }.flowOn(Dispatchers.Default)
@@ -87,7 +88,7 @@ class People(
 
     /** People found in one photo, left to right: only those the People lists show. */
     fun inPhoto(mediaId: Long): Flow<List<PersonRow>> =
-        dao.observePeopleIn(mediaId, 1)
+        dao.observePeopleIn(mediaId, 1).retrying()
             .combine(visible) { rows, shown ->
                 val ids = shown.mapTo(HashSet()) { it.id }
                 rows.filter { it.id in ids }.distinctBy { it.id }

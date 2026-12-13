@@ -109,8 +109,12 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
             results.value = null
             return@LaunchedEffect
         }
+        // Library not read yet: show it is working, not "No results" (this runs again once it is).
+        val all = items ?: run {
+            results.value = null
+            return@LaunchedEffect
+        }
         delay(150)
-        val all = items.orEmpty()
         results.value = withContext(Dispatchers.Default) {
             // People's names, places and words in photos count as labels of the photos they are in.
             val terms = if (names.isEmpty() && extra.isEmpty()) labels else (labels.keys + names.keys + extra.keys).associateWith {

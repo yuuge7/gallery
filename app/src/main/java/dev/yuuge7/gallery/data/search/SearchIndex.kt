@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.data.search
 
+import dev.yuuge7.gallery.data.retrying
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.throttledQuery
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +31,7 @@ class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, enable
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    val indexedCount: StateFlow<Int> = dao.observeIndexedCount()
+    val indexedCount: StateFlow<Int> = dao.observeIndexedCount().retrying()
         .stateIn(scope, SharingStarted.Eagerly, 0)
 
     /** Most common labels, each shown with its most recent image. */

@@ -67,10 +67,12 @@ import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -115,6 +117,8 @@ fun VideoEditorScreen(
     var confirmDiscard by remember { mutableStateOf(false) }
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
+    // The export is done and the copy is being written into the library: too late to cancel.
+    var copying by remember { mutableStateOf(false) }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -168,8 +172,11 @@ fun VideoEditorScreen(
                     failed = error
                     return@launch
                 }
-                container.media.saveEditedVideo(item, out)
+                // Not cancellable: a cancel now would still leave the published copy behind, unannounced.
+                copying = true
+                withContext(NonCancellable) { container.media.saveEditedVideo(item, out) }
             } finally {
+                copying = false
                 out.delete()
             }
             progress = null
@@ -266,12 +273,12 @@ fun VideoEditorScreen(
                 Column {
                     LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
-                    Text("${(p * 100).toInt()}%")
+                    Text(if (copying) "Adding to your library…" else "${(p * 100).toInt()}%")
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = {
+                if (!copying) TextButton(onClick = {
                     // Cancelling the save stops the export too (see export's cancellation).
                     saveJob?.cancel()
                     saveJob = null

@@ -52,6 +52,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # No job pushes with git; the token must not stay in .git/config for build scripts to read.
+          persist-credentials: false
           fetch-depth: 0
 
       - id: next
@@ -73,6 +75,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # No job pushes with git; the token must not stay in .git/config for build scripts to read.
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
@@ -129,6 +133,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # No job pushes with git; the token must not stay in .git/config for build scripts to read.
+          persist-credentials: false
           ref: ${{ env.TARGET_SHA }}
           fetch-depth: 0
 
@@ -142,6 +148,11 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      # Two Gradle runs, so lint and R8 (the biggest memory users) never run at the same time.
+      # Before the signing key is restored: test code never runs with the key on disk.
+      - name: Unit tests and lint
+        run: bash ./gradlew $GRADLE_CI_FLAGS testDebugUnitTest lintDebug
+
       - name: Restore signing key
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -152,10 +163,6 @@ jobs:
           fi
           echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-
-      # Two Gradle runs, so lint and R8 (the biggest memory users) never run at the same time.
-      - name: Unit tests and lint
-        run: bash ./gradlew $GRADLE_CI_FLAGS testDebugUnitTest lintDebug
 
       - name: Build signed APK
         env:

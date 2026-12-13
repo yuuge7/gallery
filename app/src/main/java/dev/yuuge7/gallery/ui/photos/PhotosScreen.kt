@@ -55,6 +55,7 @@ import dev.yuuge7.gallery.data.Memories
 import dev.yuuge7.gallery.data.Memory
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -83,6 +84,8 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val selection = appState.photosSelection
     val list = items
+    // Here too, not only in the grid: when the last photos go, the grid (and its pruning) is gone.
+    PruneSelection(list, selection) { appState.photosSelection = it }
 
     // Built off the main thread: it walks the whole library on every change.
     val today = rememberToday()

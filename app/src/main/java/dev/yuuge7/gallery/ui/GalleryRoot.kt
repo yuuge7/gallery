@@ -281,7 +281,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
                     onOpen = { item ->
                         val list = container.timeline.value?.takeIf { all -> all.any { it.id == item.id } }
                         if (list != null) appState.openViewer(container.timeline, list, item)
-                        else appState.openViewer(flowOf(memory.items), memory.items, item)
+                        else appState.openViewer(liveItems(container.media.media, memory.items), memory.items, item)
                     },
                     onClose = { appState.story = null },
                 )

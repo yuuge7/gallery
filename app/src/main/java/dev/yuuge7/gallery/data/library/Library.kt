@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.data.library
 
+import dev.yuuge7.gallery.data.retrying
 import androidx.compose.runtime.Immutable
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.search.SearchDatabase
@@ -44,7 +45,7 @@ class Library(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    val infoCount: StateFlow<Int> = dao.observeInfoCount().stateIn(scope, SharingStarted.Eagerly, 0)
+    val infoCount: StateFlow<Int> = dao.observeInfoCount().retrying().stateIn(scope, SharingStarted.Eagerly, 0)
 
     /** Towns photos were taken in, most photos first. */
     val places: StateFlow<List<PlaceGroup>> = combine(info, media) { info, items ->
@@ -77,7 +78,7 @@ class Library(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
-    private val notDuplicates = dao.observeNotDuplicates().map { rows -> rows.mapTo(HashSet()) { it.a to it.b } }
+    private val notDuplicates = dao.observeNotDuplicates().retrying().map { rows -> rows.mapTo(HashSet()) { it.a to it.b } }
 
     /** Groups of photos that look alike; null while being worked out. Only computed while watched. */
     val duplicates: StateFlow<List<DuplicateGroup>?> = combine(media, info, notDuplicates) { items, info, not ->
@@ -93,12 +94,15 @@ class Library(
      */
     suspend fun notDuplicates(group: DuplicateGroup): List<NotDuplicateEntity> {
         val rows = notDuplicatePairs(group.items.map { it.id })
-        val added = dao.addNotDuplicates(rows)
-        return rows.filterIndexed { i, _ -> added.getOrNull(i) != -1L }
+        // A big group (a long burst) makes many pairs: written in chunks, not one huge statement.
+        return rows.chunked(500).flatMap { chunk ->
+            val added = dao.addNotDuplicates(chunk)
+            chunk.filterIndexed { i, _ -> added.getOrNull(i) != -1L }
+        }
     }
 
     suspend fun undoNotDuplicates(rows: List<NotDuplicateEntity>) {
-        if (rows.isNotEmpty()) dao.removeNotDuplicates(rows)
+        rows.chunked(500).forEach { dao.removeNotDuplicates(it) }
     }
 
     /** How many photo pairs were marked "not duplicates". */
@@ -110,7 +114,7 @@ class Library(
 
     // ---- User albums ----
 
-    val albums: StateFlow<List<UserAlbum>> = combine(dao.observeAlbums(), dao.observeAlbumItems(), media) { albums, links, items ->
+    val albums: StateFlow<List<UserAlbum>> = combine(dao.observeAlbums().retrying(), dao.observeAlbumItems().retrying(), media) { albums, links, items ->
         val byId = items.orEmpty().associateBy { it.id }
         val members = links.groupBy({ it.albumId }, { it.mediaId })
         albums.map { album ->
@@ -121,7 +125,7 @@ class Library(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    fun albumMedia(albumId: Long): Flow<List<MediaItem>?> = combine(dao.observeAlbumMedia(albumId), media) { ids, items ->
+    fun albumMedia(albumId: Long): Flow<List<MediaItem>?> = combine(dao.observeAlbumMedia(albumId).retrying(), media) { ids, items ->
         val set = ids.toHashSet()
         items?.filter { it.id in set }
     }.flowOn(Dispatchers.Default)

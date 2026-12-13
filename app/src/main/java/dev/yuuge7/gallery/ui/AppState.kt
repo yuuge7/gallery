@@ -17,6 +17,7 @@ import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.data.Memory
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 enum class Tab { Photos, Collections, People, Search }
 
@@ -30,6 +31,17 @@ sealed interface Route {
 }
 
 enum class ViewerMode { Normal, Trash, External }
+
+/**
+ * [items] as [library] has them now, in the same order: a viewer opened on a fixed list (a duplicate
+ * group, a memory) then sees deletes, favorites and renames like any other. Null until it is read.
+ */
+fun liveItems(library: Flow<List<MediaItem>?>, items: List<MediaItem>): Flow<List<MediaItem>?> =
+    library.map { all ->
+        all ?: return@map null
+        val byId = all.associateBy { it.id }
+        items.mapNotNull { byId[it.id] }
+    }
 
 @Immutable
 class ViewerSession(

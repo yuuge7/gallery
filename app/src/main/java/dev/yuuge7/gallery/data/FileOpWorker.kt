@@ -157,6 +157,9 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             .build()
         try {
             setForeground(ForegroundInfo(progressId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
+        } catch (e: CancellationException) {
+            // Cancelled meanwhile (the user's Cancel, or the system): stop, don't carry on.
+            throw e
         } catch (e: Exception) {
             // Started while the app was in the background: keep going as a plain worker.
             Log.w(TAG, "No foreground service", e)

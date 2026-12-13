@@ -99,6 +99,8 @@ object MotionPhoto {
     @Volatile private var markersMade = 0
 
     private val MOTION_MIMES = setOf("image/jpeg", "image/heic", "image/heif")
+    private const val MAX_VIDEO_BYTES = 100L * 1024 * 1024
+    private const val MAX_CACHE_BYTES = 300L * 1024 * 1024
 
     /**
      * The video of [item] copied to the app's cache (once per file version), or null when it has
@@ -138,7 +140,9 @@ object MotionPhoto {
                         }
                     }
                     val start = locate(head, size, readAt) ?: scanFtyp(size, from = minOf(size, 1024L), readAt)
-                    if (start == null || start <= 0 || start >= size - 8) {
+                    // Real motion clips are a few seconds (a few MB). A claimed one far bigger is a
+                    // broken or crafted file: never copy most of it into the cache.
+                    if (start == null || start <= 0 || start >= size - 8 || size - start > MAX_VIDEO_BYTES) {
                         none.createNewFile()
                         return@withContext null
                     }
@@ -188,6 +192,13 @@ object MotionPhoto {
         }
         keep(".mp4", 40)
         keep(".none", 2000)
+        // And at most [MAX_CACHE_BYTES] of videos, oldest dropped first.
+        val videos = dir.listFiles { f -> f.name.endsWith(".mp4") }?.sortedByDescending { it.lastModified() } ?: return
+        var total = 0L
+        videos.forEach { f ->
+            total += f.length()
+            if (total > MAX_CACHE_BYTES) f.delete()
+        }
     }
 
     private fun InputStream.readUpTo(n: Int): ByteArray {
