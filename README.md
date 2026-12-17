@@ -14,19 +14,22 @@ device.
 - **Timeline.** All photos and videos grouped by day, with a fast scroller that shows the date
   while you drag.
 - **Memories.** "1 year ago" style highlights at the top of Photos, played as full-screen stories.
-- **Collections.** Favorites, Videos, Recently added, Trash, and every device folder as an album.
-  You choose which folders appear in the timeline.
+- **Collections.** Favorites, Videos, Recently added, Places, Duplicates, Trash, your own albums, and
+  every device folder. You choose which folders appear in the timeline.
+- **Places.** Photos with a location are grouped by town, using a list of towns stored in the app.
+- **Duplicates.** Finds copies and similar shots. Nothing is removed unless you pick it.
 - **People.** Faces are detected and grouped by person on the device. Name people, merge or hide groups, or
   reset everything.
-- **Search.** Find photos by what's in them (food, pets, beaches, buildings, and so on), by person,
-  by folder or by file name.
+- **Search.** Find photos by what's in them (food, pets, beaches, buildings, and so on), by words in
+  the photo, by person, place, month, folder or file name.
 - **Viewer.** Swipe between items, pinch to zoom, play videos, and see details: date, size,
   resolution, folder and location.
 - **Editor.** Crop with aspect presets, rotate and flip, adjust brightness, contrast, saturation,
   warmth and vignette, and apply filters (Vivid, Warm, Cool, Mono, Noir, Sepia, and more). The
-  original is never touched: edits are saved as a copy.
+  original is never touched: edits are saved as a copy. Videos can be trimmed and muted.
 - **Organise.** Multi-select by item or by day, then share, favorite, move or copy to another
   folder, rename, or move to Trash (restorable).
+- **Widgets.** Memories, People and Album photo widgets for the home screen.
 - **Opens files from other apps.** "Open with Gallery" works for images and videos.
 - **Your choice of access.** Works with full access or with only the photos you pick (Android 14+).
   With "Skip confirmation dialogs" (Android 12+), edits and deletes don't ask every time.
@@ -48,7 +51,7 @@ Gallery is offline by design:
 
 | To | You need |
 | --- | --- |
-| Run the app | Android 11 (API 30) or newer, arm64 or x86_64 |
+| Run the app | Android 11 (API 30) or newer, arm64 (debug builds also run on x86_64) |
 | Build it | JDK 17 or newer (21 recommended), Android SDK with platform 37 |
 | Develop | A recent Android Studio, or any editor plus the Gradle wrapper |
 
@@ -102,11 +105,12 @@ the background. Both can be turned off in Settings.
 
 ### Checks
 
-Run these before opening a pull request. CI runs the unit tests on every release build.
+Run these before opening a pull request. CI runs all of them, and the instrumented tests.
 
 ```bash
 ./gradlew testDebugUnitTest   # JVM unit tests
 ./gradlew lintDebug           # Android lint, must report 0 errors
+./gradlew connectedDebugAndroidTest   # database migrations and file operations, on an emulator
 ./gradlew assembleRelease     # R8-minified build; catches shrinker issues debug builds hide
 ```
 
@@ -122,7 +126,9 @@ app/src/main/java/dev/yuuge7/gallery/
 │   ├── SettingsRepository.kt                    DataStore preferences
 │   ├── Memories.kt                              memory selection
 │   ├── search/                                  ML Kit labels, Room index, background worker
-│   └── faces/                                   face detection, AdaFace embeddings, grouping
+│   ├── faces/                                   face detection, AdaFace embeddings, grouping
+│   └── library/                                 places, duplicates, albums, words in photos
+├── widget/                                      home-screen widgets
 └── ui/
     ├── GalleryRoot.kt                           tabs, permission flow, background indexing
     ├── grid/  viewer/  editor/                  timeline, full-screen viewer, photo editor
@@ -130,7 +136,7 @@ app/src/main/java/dev/yuuge7/gallery/
     ├── search/  memories/  settings/
     └── common/                                  selection, dialogs, shared actions
 app/src/main/assets/models/face_embedder.tflite     bundled face-embedding model
-app/src/test/                                       unit tests
+app/src/test/, app/src/androidTest/                 unit and instrumented tests
 ```
 
 ### Tech stack

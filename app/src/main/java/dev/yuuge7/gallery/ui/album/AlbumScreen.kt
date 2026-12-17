@@ -5,6 +5,13 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import dev.yuuge7.gallery.data.AlbumSort
 import dev.yuuge7.gallery.data.KindFilter
@@ -137,6 +144,7 @@ fun AlbumScreen(source: MediaSource) {
                                         DropdownMenuItem(
                                             text = { Text(option.label) },
                                             leadingIcon = { RadioButton(selected = option == sort, onClick = null) },
+                                            modifier = Modifier.choice(option == sort),
                                             onClick = {
                                                 sortMenu = false
                                                 scope.launch { container.settings.setAlbumSort(option) }
@@ -155,6 +163,7 @@ fun AlbumScreen(source: MediaSource) {
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
                                         leadingIcon = { RadioButton(selected = option == filter, onClick = null) },
+                                        modifier = Modifier.choice(option == filter),
                                         onClick = {
                                             sortMenu = false
                                             scope.launch { container.settings.setAlbumFilter(option) }
@@ -172,6 +181,10 @@ fun AlbumScreen(source: MediaSource) {
                                         DropdownMenuItem(
                                             text = { Text("Show in Photos") },
                                             trailingIcon = { Checkbox(checked = !hidden, onCheckedChange = null) },
+                                            modifier = Modifier.semantics {
+                                                role = Role.Checkbox
+                                                toggleableState = ToggleableState(!hidden)
+                                            },
                                             onClick = {
                                                 menu = false
                                                 scope.launch { container.settings.setBucketHidden(source.bucketId, !hidden) }
@@ -388,15 +401,28 @@ private fun Loading(modifier: Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
+/** Says which menu entry is on: a RadioButton without its own click is invisible to TalkBack. */
+private fun Modifier.choice(on: Boolean) = semantics {
+    role = Role.RadioButton
+    selected = on
+}
+
 @Composable
 private fun EmptyMessage(text: String, modifier: Modifier) {
     Column(
-        modifier.fillMaxSize(),
+        modifier
+            .fillMaxSize()
+            .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(Icons.Outlined.PhotoLibrary, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(56.dp))
         Spacer(Modifier.height(12.dp))
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }

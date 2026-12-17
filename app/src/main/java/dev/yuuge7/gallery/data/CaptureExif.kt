@@ -20,6 +20,19 @@ object CaptureExif {
     private val SHAPE = Regex("""\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}""")
 
     /**
+     * The capture time an EXIF DateTimeOriginal (and OffsetTimeOriginal, when present) stands for, in
+     * epoch millis. Without an offset the time is read in [zone], as cameras write local time.
+     * Null when missing or unreadable ("0000:00:00 00:00:00").
+     */
+    fun captureTime(original: String?, offset: String?, zone: ZoneId): Long? {
+        val local = parse(original) ?: return null
+        val at = offset?.trim()?.let { runCatching { ZoneOffset.of(it) }.getOrNull() }
+            ?.let { local.atOffset(it).toInstant() }
+            ?: local.atZone(zone).toInstant()
+        return at.toEpochMilli()
+    }
+
+    /**
      * - A valid capture time with an offset is complete: nothing to write.
      * - A valid capture time without one is kept as it is; it gets the offset [zone] had at that
      *   local time. Replacing it would lose the real date when the library showed a fallback (the
@@ -27,23 +40,8 @@ object CaptureExif {
      * - A missing or unreadable one ("0000:00:00 00:00:00") is replaced by [dateTaken], the time the
      *   original is shown with; nothing is written when that is unknown too.
      */
-    /**
-     * The capture time an EXIF DateTimeOriginal (and OffsetTimeOriginal, when present) stands for, in
-     * epoch millis. Without an offset the time is read in [zone], as cameras write local time.
-     * Null when missing or unreadable ("0000:00:00 00:00:00").
-     */
-    fun captureTime(original: String?, offset: String?, zone: ZoneId): Long? {
-        val local = original?.trim()?.takeIf { SHAPE.matches(it) }
-            ?.let { runCatching { LocalDateTime.parse(it, DATE) }.getOrNull() } ?: return null
-        val at = offset?.trim()?.let { runCatching { ZoneOffset.of(it) }.getOrNull() }
-            ?.let { local.atOffset(it).toInstant() }
-            ?: local.atZone(zone).toInstant()
-        return at.toEpochMilli()
-    }
-
     fun plan(original: String?, hasOffset: Boolean, dateTaken: Long, zone: ZoneId): Write? {
-        val local = original?.trim()?.takeIf { SHAPE.matches(it) }
-            ?.let { runCatching { LocalDateTime.parse(it, DATE) }.getOrNull() }
+        val local = parse(original)
         if (local != null) {
             return if (hasOffset) null else Write(null, OFFSET.format(local.atZone(zone)))
         }
@@ -51,4 +49,7 @@ object CaptureExif {
         val at = Instant.ofEpochMilli(dateTaken).atZone(zone)
         return Write(DATE.format(at), OFFSET.format(at))
     }
+
+    private fun parse(original: String?): LocalDateTime? = original?.trim()?.takeIf { SHAPE.matches(it) }
+        ?.let { runCatching { LocalDateTime.parse(it, DATE) }.getOrNull() }
 }

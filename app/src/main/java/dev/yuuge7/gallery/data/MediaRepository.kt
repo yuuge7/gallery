@@ -508,13 +508,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             ?: return@withContext null
         try {
             resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-            val published = resolver.update(target, ContentValues().apply {
-                put(MediaColumns.IS_PENDING, 0)
-                // Kept when the file itself carries no capture time (the editor's output has none).
-                put(MediaColumns.DATE_TAKEN, original.dateTaken)
-            }, null, null)
-            // Still pending, it would stay hidden from every app while the editor says "saved".
-            check(published > 0) { "Publishing the edited video failed" }
+            publish(target, "video/mp4", original.dateTaken)
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited video failed", e)
@@ -530,7 +524,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * out undated. [CaptureExif.plan] decides what to write first so the capture time survives.
      */
     private fun publish(target: Uri, mimeType: String, dateTaken: Long) {
-        if (mimeType in EXIF_WRITABLE) {
+        val stamped = mimeType in EXIF_WRITABLE &&
             runCatching {
                 resolver.openFileDescriptor(target, "rw")!!.use { pfd ->
                     val exif = ExifInterface(pfd.fileDescriptor)
@@ -546,11 +540,26 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                         exif.saveAttributes()
                     }
                 }
-            }.onFailure { Log.w(TAG, "Couldn't keep capture time on $target", it) }
-        }
+            }.onFailure { Log.w(TAG, "Couldn't keep capture time on $target", it) }.isSuccess
+        if (!stamped) keepFileTime(target, dateTaken)
         // Callers treat a throw as failure and remove the row; one left pending would be hidden for good.
         val published = resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
         check(published > 0) { "Publishing $target failed" }
+    }
+
+    /**
+     * Videos, GIFs and the like have no EXIF to stamp. When the file doesn't say itself when it was
+     * recorded, the library shows its modified time, so a copy gets the original's date there.
+     */
+    private fun keepFileTime(target: Uri, dateTaken: Long) {
+        if (dateTaken <= 0) return
+        runCatching {
+            val path = resolver.query(target, arrayOf(MediaColumns.DATA), null, null, null)!!.use {
+                check(it.moveToFirst()) { "No row" }
+                it.getString(0)
+            }
+            check(java.io.File(path).setLastModified(dateTaken)) { "Not allowed" }
+        }.onFailure { Log.w(TAG, "Couldn't keep the date of $target", it) }
     }
 
     /**

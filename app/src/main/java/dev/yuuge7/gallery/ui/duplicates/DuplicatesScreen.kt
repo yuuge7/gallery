@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -54,13 +55,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatSize
 import dev.yuuge7.gallery.data.library.DuplicateGroup
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.grid.OnPhotoScrim
 import dev.yuuge7.gallery.ui.liveItems
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
@@ -310,13 +320,19 @@ private fun GroupCard(
 @Composable
 private fun DuplicateTile(item: MediaItem, best: Boolean, marked: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) {
     val red = MaterialTheme.colorScheme.error
-    Column(Modifier.size(width = 120.dp, height = 168.dp)) {
+    Column(Modifier.width(120.dp)) {
         Box(
             Modifier
                 .size(120.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .then(if (marked) Modifier.border(3.dp, red, RoundedCornerShape(12.dp)) else Modifier)
-                .combinedClickable(onClick = onToggle, onLongClick = onOpen)
+                .combinedClickable(onClick = onToggle, onLongClickLabel = "Open", onLongClick = onOpen)
+                .semantics {
+                    contentDescription = item.displayName
+                    role = Role.Checkbox
+                    toggleableState = ToggleableState(marked)
+                    stateDescription = if (marked) "Picked for trash" else "Kept"
+                }
         ) {
             Thumbnail(item, Modifier.fillMaxSize())
             if (marked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
@@ -325,12 +341,12 @@ private fun DuplicateTile(item: MediaItem, best: Boolean, marked: Boolean, onTog
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(24.dp)
-                    .then(if (marked) Modifier.background(Color.White, CircleShape) else Modifier),
+                    .background(if (marked) Color.White else OnPhotoScrim, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     if (marked) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                    contentDescription = if (marked) "Picked for trash" else "Kept",
+                    contentDescription = null,
                     tint = if (marked) red else Color.White,
                     modifier = Modifier.size(24.dp),
                 )
@@ -354,7 +370,7 @@ private fun DuplicateTile(item: MediaItem, best: Boolean, marked: Boolean, onTog
             if (item.isFavorite) {
                 Icon(
                     Icons.Filled.Star, "Favorite", tint = Color.White,
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(18.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp).background(OnPhotoScrim, CircleShape).padding(2.dp).size(18.dp),
                 )
             }
         }
@@ -370,6 +386,8 @@ private fun DuplicateTile(item: MediaItem, best: Boolean, marked: Boolean, onTog
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            // The end tells copies apart ("…_edited.jpg"), so the cut goes in the middle.
+            overflow = TextOverflow.MiddleEllipsis,
         )
     }
 }

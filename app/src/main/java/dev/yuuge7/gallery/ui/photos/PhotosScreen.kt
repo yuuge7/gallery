@@ -5,11 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,8 +38,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,15 +59,11 @@ import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
+import dev.yuuge7.gallery.ui.common.rememberToday
 import dev.yuuge7.gallery.ui.grid.MediaGrid
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.time.Duration
-import java.time.LocalDate
-import java.time.LocalDateTime
-import kotlinx.coroutines.delay
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.material3.Button
 import androidx.compose.ui.text.style.TextAlign
 import dev.yuuge7.gallery.ui.Route
@@ -209,6 +205,8 @@ fun PhotosScreen(partialAccess: Boolean, onManageAccess: () -> Unit, navBar: @Co
 
 @Composable
 private fun MemoriesRow(memories: List<Memory>, onOpen: (Memory) -> Unit) {
+    // Wider cards for bigger text, so titles don't break inside a word.
+    val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -216,7 +214,7 @@ private fun MemoriesRow(memories: List<Memory>, onOpen: (Memory) -> Unit) {
         items(memories, key = { it.key }) { memory ->
             Box(
                 Modifier
-                    .size(width = 112.dp, height = 168.dp)
+                    .size(width = 112.dp * scale, height = 168.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable { onOpen(memory) }
             ) {
@@ -253,11 +251,17 @@ private fun PartialAccessBanner(onSelectMore: () -> Unit, onAllowAll: () -> Unit
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The buttons move below the text when both don't fit on one line.
+        FlowRow(
+            Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "Gallery can only see the photos you picked.",
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .widthIn(min = 140.dp * LocalDensity.current.fontScale)
+                    .weight(1f),
             )
             // Asking again only offers the picker; full access is switched on in app settings.
             TextButton(onClick = onSelectMore) { Text("Select more") }
@@ -314,25 +318,4 @@ private fun EmptyState(
             }
         }
     }
-}
-
-/** Today's date, updated when the day changes (Memories are "on this day"). */
-@Composable
-private fun rememberToday(): LocalDate {
-    var today by remember { mutableStateOf(LocalDate.now()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = LocalDateTime.now()
-            val nextDay = now.toLocalDate().plusDays(1).atStartOfDay()
-            delay(Duration.between(now, nextDay).toMillis() + 1_000)
-            today = LocalDate.now()
-        }
-    }
-    // Also catch up after the app was in the background across midnight.
-    LifecycleResumeEffect(Unit) {
-        val now = LocalDate.now()
-        if (now != today) today = now
-        onPauseOrDispose { }
-    }
-    return today
 }

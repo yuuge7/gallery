@@ -94,6 +94,20 @@ class MediaRepositoryTest {
         return read(ContentUris.parseId(uri))!!
     }
 
+    /** A GIF from [taken]: no EXIF, so the library dates it by its modified time, as it does many videos. */
+    private fun gif(): MediaItem {
+        val name = "$tag.gif"
+        val values = ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, name)
+            put(MediaColumns.MIME_TYPE, "image/gif")
+            put(MediaColumns.RELATIVE_PATH, "Pictures/$tag/")
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)!!
+        val onePixel = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0)
+        resolver.openOutputStream(uri)!!.use { it.write(onePixel) }
+        return read(ContentUris.parseId(uri))!!.copy(dateTaken = taken)
+    }
+
     private fun read(id: Long): MediaItem? = query("${MediaColumns._ID} = ?", arrayOf(id.toString())).singleOrNull()
 
     private fun query(selection: String, args: Array<String>): List<MediaItem> {
@@ -126,6 +140,14 @@ class MediaRepositoryTest {
         val copy = query("${MediaColumns.RELATIVE_PATH} = ?", arrayOf("Pictures/$tag-copy/")).single()
         assertEquals(taken, copy.dateTaken)
         assertNotNull("the original stays", read(source.id))
+    }
+
+    @Test
+    fun copyOfAFileWithoutACaptureTimeKeepsItsDate() = runBlocking {
+        val original = gif()
+        assertEquals(1, repo.copyTo(listOf(original), "Pictures/$tag-copy/"))
+        val copy = query("${MediaColumns.RELATIVE_PATH} = ?", arrayOf("Pictures/$tag-copy/")).single()
+        assertEquals(taken / 1000, copy.dateModified)
     }
 
     @Test

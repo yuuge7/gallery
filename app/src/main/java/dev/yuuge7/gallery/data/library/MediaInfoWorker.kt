@@ -1,8 +1,6 @@
 package dev.yuuge7.gallery.data.library
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.provider.MediaStore
@@ -25,6 +23,7 @@ import dev.yuuge7.gallery.data.MediaDetailsReader
 import dev.yuuge7.gallery.data.ML_MIN_PX
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.Attempts
+import dev.yuuge7.gallery.data.Originals
 import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
 import dev.yuuge7.gallery.ui.mediaAccess
@@ -55,6 +54,13 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val named = unnamed.mapNotNull { row -> places.nearest(row.latitude!!, row.longitude!!)?.let { row.copy(place = it) } }
             if (named.isNotEmpty()) writeLock.withLock { dao.putInfo(withoutTextUnlessOn(named, readText())) }
         }
+        // Photos scanned before Gallery was allowed to read locations have none: look again, once.
+        if (!Originals.locationReadable(applicationContext)) {
+            container.settings.setPositionsRead(false)
+        } else if (!container.settings.positionsRead()) {
+            if (!readMissingPositions(container.media.media.filterNotNull().first(), dao, places)) return Result.retry()
+            container.settings.setPositionsRead(true)
+        }
         try {
             repeat(MAX_PASSES) {
                 val items = container.media.media.filterNotNull().first()
@@ -74,6 +80,18 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (recognizer.isInitialized()) recognizer.value.close()
         }
         return Result.success()
+    }
+
+    /** False when stopped part way. */
+    private suspend fun readMissingPositions(items: List<MediaItem>, dao: LibraryDao, places: PlaceNames?): Boolean {
+        val without = dao.allInfo().filter { it.latitude == null }.associate { it.mediaId to it.dateModified }
+        for (item in items) {
+            if (without[item.id] != item.dateModified) continue
+            if (isStopped) return false
+            val (lat, lon) = position(item) ?: continue
+            writeLock.withLock { dao.setPosition(item.id, item.dateModified, lat, lon, places?.nearest(lat, lon)) }
+        }
+        return true
     }
 
     /** [rows] as they may be written: without their words when reading text is [on] no longer. */
@@ -103,8 +121,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
             batch.clear()
             colors.clear()
         }
-        val location = applicationContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
+        val location = Originals.locationReadable(applicationContext)
         todo.forEachIndexed { i, item ->
             if (isStopped) {
                 flush()
@@ -201,7 +218,7 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (item.isVideo) return null
         val bitmap = runCatching {
             applicationContext.contentResolver.loadThumbnail(item.uri, Size(TEXT_PX, TEXT_PX), null)
-        }.getOrNull() ?: return null
+        }.getOrElse { return giveUpOnText(item, it) }
         // ML Kit refuses images under 32 px a side; too small to hold readable text anyway.
         if (bitmap.width < ML_MIN_PX || bitmap.height < ML_MIN_PX) {
             bitmap.recycle()
@@ -213,11 +230,17 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            Log.w(TAG, "Text recognition failed for ${item.id}", e)
-            null
+            giveUpOnText(item, e)
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /** A passing failure is tried again on a later pass; after a few, the photo counts as having no text. */
+    private fun giveUpOnText(item: MediaItem, cause: Throwable): String? {
+        Log.w(TAG, "Reading the text of ${item.id} failed", cause)
+        if (!failures.failed(item.id, item.dateModified)) throw RetryLater()
+        return null
     }
 
     /** GPS position; only readable from the original file, with ACCESS_MEDIA_LOCATION. */

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,13 +69,17 @@ import dev.yuuge7.gallery.data.search.SearchMatcher
 import dev.yuuge7.gallery.data.search.Thing
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.common.BarLabel
 import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.grid.Grouping
 import dev.yuuge7.gallery.ui.grid.MediaGrid
+import dev.yuuge7.gallery.ui.people.NOBODY_YET
 import dev.yuuge7.gallery.ui.people.PeopleSection
+import dev.yuuge7.gallery.ui.people.rememberFindingFaces
+import dev.yuuge7.gallery.ui.places.rememberInfoProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +133,7 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     val workInfos by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(LabelIndexWorker.WORK_NAME) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val running = workInfos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+    val stillReading = running != null || rememberInfoProgress() != null
     val done = running?.progress?.getInt(LabelIndexWorker.KEY_DONE, 0) ?: 0
     val total = running?.progress?.getInt(LabelIndexWorker.KEY_TOTAL, 0) ?: 0
 
@@ -176,12 +183,23 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
 
-            list.isEmpty() -> Box(
+            list.isEmpty() -> Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(padding), contentAlignment = Alignment.Center
+                    .padding(padding)
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("No results", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("No results", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (stillReading) "Gallery is still looking through your photos, so more may turn up soon."
+                    else "Try a month, a place, a folder, a file name or something in the photo.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
 
             else -> MediaGrid(
@@ -250,8 +268,11 @@ private fun SearchHome(
         item {
             PeopleSection(
                 title = "People",
-                emptyHint = if (faceGrouping) "Gallery is finding faces on this device. People will show up here."
-                else "Turn on \"Group similar faces\" in Settings to see people here.",
+                emptyHint = when {
+                    !faceGrouping -> "Turn on \"Group similar faces\" in Settings to see people here."
+                    rememberFindingFaces() -> "Gallery is finding faces on this device. People will show up here."
+                    else -> NOBODY_YET
+                },
             )
         }
         item {
@@ -277,7 +298,8 @@ private fun SearchHome(
                     items(things, key = { it.label }) { thing -> ThingTile(thing) { onQuery(thing.label) } }
                 }
                 !labelingEnabled -> Hint("Turn on \"Search by what's in photos\" in Settings to find things like dogs, food or beaches.")
-                else -> Hint("Gallery is looking through your photos on this device. Things will appear here soon.")
+                indexing -> Hint("Gallery is looking through your photos on this device. Things will appear here soon.")
+                else -> Hint("Nothing recognized yet. New photos are looked at automatically.")
             }
             if (labelingEnabled && indexing) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -331,12 +353,12 @@ private fun CategoryChip(icon: ImageVector, label: String, modifier: Modifier, o
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.height(56.dp),
+        modifier = modifier.heightIn(min = 56.dp),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
-            Text(label, style = MaterialTheme.typography.titleSmall)
+            BarLabel(label, style = MaterialTheme.typography.titleSmall)
         }
     }
 }

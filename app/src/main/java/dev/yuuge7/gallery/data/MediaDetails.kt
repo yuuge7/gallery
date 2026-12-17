@@ -22,12 +22,9 @@ object MediaDetailsReader {
             .getOrDefault(MediaDetails())
     }
 
-    /** Location EXIF is redacted unless the original is requested with ACCESS_MEDIA_LOCATION. */
-    private fun originalUri(context: Context, item: MediaItem) = Originals.uri(context, item)
-
     private fun readImage(context: Context, item: MediaItem): MediaDetails {
         val resolver = context.contentResolver
-        val stream = runCatching { resolver.openInputStream(originalUri(context, item)) }.getOrNull()
+        val stream = runCatching { resolver.openInputStream(Originals.uri(context, item)) }.getOrNull()
             ?: resolver.openInputStream(item.uri)
             ?: return MediaDetails()
         val exif = stream.use { ExifInterface(it) }
@@ -60,7 +57,7 @@ object MediaDetailsReader {
     private fun readVideo(context: Context, item: MediaItem): MediaDetails {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, originalUri(context, item))
+            retriever.setDataSource(context, Originals.uri(context, item))
             val location = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
             val (lat, lon) = parseIso6709(location) ?: (null to null)
             MediaDetails(latitude = lat, longitude = lon)

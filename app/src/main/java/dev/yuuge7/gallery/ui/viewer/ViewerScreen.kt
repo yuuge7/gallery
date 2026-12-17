@@ -1,9 +1,15 @@
 package dev.yuuge7.gallery.ui.viewer
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.MotionPhotosPause
 import androidx.compose.material.icons.outlined.MotionPhotosOn
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import dev.yuuge7.gallery.data.MotionPhoto
+import dev.yuuge7.gallery.ui.common.BarLabel
 import java.io.File
 import android.net.Uri
 import dev.yuuge7.gallery.ui.albums.AlbumPickerSheet
@@ -262,17 +268,6 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         }
     }
 
-    LaunchedEffect(slideshow) {
-        if (!slideshow) return@LaunchedEffect
-        chrome = false
-        while (slideshow) {
-            delay(4000)
-            // The list as it is now: items can be deleted or added while the slideshow runs.
-            val next = pager.currentPage + 1
-            if (next >= currentItems.size) slideshow = false else pager.animateScrollToPage(next)
-        }
-    }
-
     // ---- Video ----
     val player = remember {
         ExoPlayer.Builder(context)
@@ -292,6 +287,19 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     var videoError by remember { mutableStateOf(false) }
     // A motion photo's moment playing over the still.
     var motionPlaying by remember { mutableStateOf(false) }
+    LaunchedEffect(slideshow) {
+        if (!slideshow) return@LaunchedEffect
+        chrome = false
+        while (slideshow) {
+            delay(4000)
+            // A video plays to its end first; a paused or broken one doesn't hold the show up.
+            while (player.isPlaying) delay(250)
+            // The list as it is now: items can be deleted or added while the slideshow runs.
+            val next = pager.currentPage + 1
+            if (next >= currentItems.size) slideshow = false else pager.animateScrollToPage(next)
+        }
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -540,19 +548,26 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
                         .statusBarsPadding()
-                        .height(64.dp)
+                        .heightIn(min = 64.dp)
                 ) {
                 if (session.mode != ViewerMode.External && current.dateTaken > 0) {
                     val locale = LocalConfiguration.current.locales[0]
                     val (day, time) = remember(current.dateTaken, locale) { viewerTitle(context, current.dateTaken, locale) }
-                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(day, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Text(time, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    Column(
+                        Modifier
+                            .align(Alignment.Center)
+                            // Clear of the buttons on both sides.
+                            .padding(horizontal = 104.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        BarLabel(day, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        BarLabel(time, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Row(
                     Modifier
-                        .fillMaxSize()
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -666,7 +681,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(72.dp),
+                            .heightIn(min = 72.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -967,7 +982,11 @@ private fun VideoControls(
             ),
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp)
+                .semantics {
+                    contentDescription = "Position in video"
+                    stateDescription = "${formatDuration(position)} of ${formatDuration(duration)}"
+                },
         )
         Text(formatDuration(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
         IconButton(onClick = onMute) {
@@ -999,13 +1018,13 @@ private fun BottomAction(icon: ImageVector, label: String, onClick: () -> Unit) 
     Column(
         Modifier
             .width(76.dp)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, contentDescription = null, tint = Color.White)
         Spacer(Modifier.height(4.dp))
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium)
+        BarLabel(label, color = Color.White)
     }
 }
 

@@ -44,6 +44,9 @@ class ZoomState {
     fun setLayout(container: Size, aspect: Float) {
         this.container = container
         content = fitSize(container, aspect)
+        // Turned or resized while zoomed: the old offset could leave the photo off-screen.
+        val inside = clamp(offset, scale)
+        if (inside != offset) offset = inside
     }
 
     fun transform(centroid: Offset, pan: Offset, zoom: Float) {

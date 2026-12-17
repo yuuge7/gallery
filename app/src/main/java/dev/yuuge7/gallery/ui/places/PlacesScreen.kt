@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,8 @@ fun PlacesScreen() {
         canReadLocation = locationReadable()
         onPauseOrDispose { }
     }
+    // Photos scanned without it get their places now, not at the next start.
+    LaunchedEffect(canReadLocation) { if (canReadLocation) MediaInfoWorker.enqueue(context) }
 
     Scaffold(
         topBar = {

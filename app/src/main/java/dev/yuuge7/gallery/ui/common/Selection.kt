@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.ui.LocalAppContainer
@@ -65,7 +67,7 @@ fun SelectionBottomBar(actions: List<BarAction>) {
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(80.dp),
+                .heightIn(min = 80.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -73,13 +75,13 @@ fun SelectionBottomBar(actions: List<BarAction>) {
                 Column(
                     Modifier
                         .weight(1f)
-                        .clickable(onClick = action.onClick)
-                        .padding(vertical = 8.dp),
+                        .clickable(role = Role.Button, onClick = action.onClick)
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(action.icon, contentDescription = null)
                     Spacer(Modifier.height(4.dp))
-                    Text(action.label, style = MaterialTheme.typography.labelMedium)
+                    BarLabel(action.label)
                 }
             }
         }

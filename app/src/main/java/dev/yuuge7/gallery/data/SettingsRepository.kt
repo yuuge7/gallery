@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -73,6 +74,7 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
         val albumSort = stringPreferencesKey("album_sort")
         val albumFilter = stringPreferencesKey("album_filter")
         val motionAutoplay = booleanPreferencesKey("motion_autoplay")
+        val positionsRead = booleanPreferencesKey("positions_read")
     }
 
     /** Settings, and whether they were really read (false: defaults shown after a read failure). */
@@ -149,6 +151,16 @@ class SettingsRepository(private val context: Context, scope: CoroutineScope) {
     suspend fun setAlbumSort(sort: AlbumSort) = save { it[Keys.albumSort] = sort.name }
     suspend fun setAlbumFilter(filter: KindFilter) = save { it[Keys.albumFilter] = filter.name }
     suspend fun setMotionAutoplay(on: Boolean) = save { it[Keys.motionAutoplay] = on }
+
+    /** Whether every scanned photo's location was looked for with location access (see MediaInfoWorker). */
+    suspend fun positionsRead(): Boolean = try {
+        context.dataStore.data.first()[Keys.positionsRead] ?: false
+    } catch (e: IOException) {
+        Log.w("Settings", "Couldn't read settings", e)
+        false
+    }
+
+    suspend fun setPositionsRead(read: Boolean) = save { it[Keys.positionsRead] = read }
 
     suspend fun setBucketHidden(bucketId: Long, hidden: Boolean) = save {
         val current = it[Keys.hiddenBuckets].orEmpty()

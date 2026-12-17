@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.ui.memories
 
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -269,8 +270,9 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
                 Column(Modifier.weight(1f)) {
                     Text(memory.title, color = Color.White, style = MaterialTheme.typography.titleLarge)
                     val item = memory.items[index]
+                    val locale = LocalConfiguration.current.locales[0]
                     Text(
-                        DateTimeFormatter.ofPattern("MMM d, yyyy", LocalConfiguration.current.locales[0])
+                        DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "MMMdyyyy"), locale)
                             .format(Instant.ofEpochMilli(item.dateTaken).atZone(ZoneId.systemDefault())),
                         color = Color.White.copy(alpha = 0.8f),
                         style = MaterialTheme.typography.bodyMedium,

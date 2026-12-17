@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +62,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,6 +78,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -83,6 +96,7 @@ import dev.yuuge7.gallery.data.thumb
 import dev.yuuge7.gallery.data.THUMB_PX
 import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.common.rememberToday
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -96,25 +110,22 @@ import java.util.Locale
  */
 @Composable
 fun rememberTimeline(items: List<MediaItem>, grouping: Grouping, locale: Locale): Pair<Grouping, Timeline>? {
-    var built by remember {
-        mutableStateOf(
-            if (items.size <= SYNC_BUILD_MAX) BuiltTimeline(grouping, locale, TimelineBuilder.build(items, grouping, LocalDate.now(), locale = locale))
-            else null
-        )
-    }
-    LaunchedEffect(items, grouping, locale) {
+    val today = rememberToday()
+    val patterns = remember(locale) { DatePatterns.best(locale) }
+    fun build() = BuiltTimeline(grouping, locale, today, TimelineBuilder.build(items, grouping, today, locale = locale, patterns = patterns))
+    var built by remember { mutableStateOf(if (items.size <= SYNC_BUILD_MAX) build() else null) }
+    LaunchedEffect(items, grouping, locale, today) {
         val current = built
         // Already built for exactly this (the synchronous first build): nothing to redo.
-        if (current != null && current.grouping == grouping && current.locale == locale && current.timeline.items === items) {
+        if (current != null && current.grouping == grouping && current.locale == locale && current.today == today && current.timeline.items === items) {
             return@LaunchedEffect
         }
-        val timeline = withContext(Dispatchers.Default) { TimelineBuilder.build(items, grouping, LocalDate.now(), locale = locale) }
-        built = BuiltTimeline(grouping, locale, timeline)
+        built = withContext(Dispatchers.Default) { build() }
     }
     return built?.let { it.grouping to it.timeline }
 }
 
-private class BuiltTimeline(val grouping: Grouping, val locale: Locale, val timeline: Timeline)
+private class BuiltTimeline(val grouping: Grouping, val locale: Locale, val today: LocalDate, val timeline: Timeline)
 
 /** Lists up to this size are grouped on the main thread: it takes well under a frame. */
 private const val SYNC_BUILD_MAX = 2_000
@@ -391,6 +402,7 @@ fun MediaGrid(
                     is MediaEntry -> {
                         val item = entry.item
                         val selected = item.id in selection
+                        val toggle = { onSelectionChange(if (selected) selection - item.id else selection + item.id) }
                         MediaCell(
                             item = item,
                             thumbPx = thumbPx,
@@ -399,13 +411,8 @@ fun MediaGrid(
                             hidden = viewerId == item.id,
                             flash = flashId == item.id,
                             onFlashed = onFlashed,
-                            onClick = {
-                                if (selectionMode) {
-                                    onSelectionChange(if (selected) selection - item.id else selection + item.id)
-                                } else {
-                                    onOpen(item)
-                                }
-                            },
+                            onClick = { if (selectionMode) toggle() else onOpen(item) },
+                            onToggle = toggle,
                         )
                     }
                 }
@@ -439,14 +446,15 @@ private fun DateHeader(
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (selectionMode) Modifier.clickable(onClick = onToggle) else Modifier)
+            .then(if (selectionMode) Modifier.toggleable(selected, role = Role.Checkbox) { onToggle() } else Modifier)
+            .semantics { heading() }
             .padding(start = 16.dp, end = 16.dp, top = if (large) 24.dp else 20.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selectionMode) {
             Icon(
                 if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                contentDescription = if (selected) "Deselect day" else "Select day",
+                contentDescription = null,
                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
             )
@@ -460,6 +468,9 @@ private fun DateHeader(
     }
 }
 
+/** Behind white marks on a photo, so they also show on a white one. */
+val OnPhotoScrim = Color.Black.copy(alpha = 0.35f)
+
 private class BoundsHolder {
     var rect: Rect? = null
 }
@@ -472,6 +483,8 @@ fun MediaCell(
     selected: Boolean,
     hidden: Boolean,
     onClick: () -> Unit,
+    /** Selects or deselects: what a long press does, for TalkBack and, with the space bar, keyboards. */
+    onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     flash: Boolean = false,
     onFlashed: () -> Unit = {},
@@ -493,7 +506,20 @@ fun MediaCell(
                 holder.rect = rect
                 bounds[item.id] = rect
             }
+            .onPreviewKeyEvent { event ->
+                if (event.key != Key.Spacebar) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyUp) onToggle()
+                true
+            }
             .clickable(onClick = onClick)
+            .semantics {
+                if (selectionMode) {
+                    role = Role.Checkbox
+                    toggleableState = ToggleableState(selected)
+                } else {
+                    onLongClick("Select") { onToggle(); true }
+                }
+            }
             .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
     ) {
         AsyncImage(
@@ -543,7 +569,9 @@ fun MediaCell(
                     tint = Color.White,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp)
+                        .padding(4.dp)
+                        .background(OnPhotoScrim, CircleShape)
+                        .padding(2.dp)
                         .size(16.dp),
                 )
             }
@@ -553,12 +581,12 @@ fun MediaCell(
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                         .size(22.dp)
-                        .then(if (selected) Modifier.background(Color.White, CircleShape) else Modifier),
+                        .background(if (selected) Color.White else OnPhotoScrim, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                        contentDescription = if (selected) "Selected" else "Not selected",
+                        contentDescription = null,
                         tint = if (selected) MaterialTheme.colorScheme.primary else Color.White,
                         modifier = Modifier.size(22.dp),
                     )

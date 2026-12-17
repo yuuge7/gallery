@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.ui.grid
 
+import android.text.format.DateFormat
 import androidx.compose.runtime.Immutable
 import dev.yuuge7.gallery.data.MediaItem
 import java.time.Instant
@@ -77,6 +78,7 @@ object TimelineBuilder {
         today: LocalDate = LocalDate.now(),
         zone: ZoneId = ZoneId.systemDefault(),
         locale: Locale = Locale.getDefault(),
+        patterns: DatePatterns = DatePatterns(),
     ): Timeline {
         val entries = ArrayList<GridEntry>(items.size + items.size / 4 + 1)
         val entryOfMedia = IntArray(items.size)
@@ -87,7 +89,7 @@ object TimelineBuilder {
             }
             return Timeline(items, entries, entryOfMedia)
         }
-        val labels = HeaderLabels(today, locale)
+        val labels = HeaderLabels(today, locale, patterns)
         var groupKey: Long = Long.MIN_VALUE
         var headerAt = -1
         var groupStart = 0
@@ -117,11 +119,27 @@ object TimelineBuilder {
     }
 }
 
-class HeaderLabels(private val today: LocalDate, locale: Locale) {
-    private val dayThisYear = DateTimeFormatter.ofPattern("EEE, MMM d", locale)
-    private val dayOtherYear = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale)
-    private val monthThisYear = DateTimeFormatter.ofPattern("MMMM", locale)
-    private val monthOtherYear = DateTimeFormatter.ofPattern("MMMM yyyy", locale)
+/** Date header formats, English order by default; [best] has each language's own order ("mie., 17 dec."). */
+data class DatePatterns(
+    val dayThisYear: String = "EEE, MMM d",
+    val dayOtherYear: String = "EEE, MMM d, yyyy",
+    val monthThisYear: String = "LLLL",
+    val monthOtherYear: String = "LLLL yyyy",
+) {
+    companion object {
+        fun best(locale: Locale) = DatePatterns(
+            dayThisYear = DateFormat.getBestDateTimePattern(locale, "EEEMMMd"),
+            dayOtherYear = DateFormat.getBestDateTimePattern(locale, "EEEMMMdyyyy"),
+            monthOtherYear = DateFormat.getBestDateTimePattern(locale, "LLLLyyyy"),
+        )
+    }
+}
+
+class HeaderLabels(private val today: LocalDate, locale: Locale, patterns: DatePatterns = DatePatterns()) {
+    private val dayThisYear = DateTimeFormatter.ofPattern(patterns.dayThisYear, locale)
+    private val dayOtherYear = DateTimeFormatter.ofPattern(patterns.dayOtherYear, locale)
+    private val monthThisYear = DateTimeFormatter.ofPattern(patterns.monthThisYear, locale)
+    private val monthOtherYear = DateTimeFormatter.ofPattern(patterns.monthOtherYear, locale)
 
     fun day(date: LocalDate): String = when {
         date == today -> "Today"

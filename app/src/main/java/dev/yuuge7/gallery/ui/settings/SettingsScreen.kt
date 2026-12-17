@@ -1,5 +1,9 @@
 package dev.yuuge7.gallery.ui.settings
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.sync.withLock
 import dev.yuuge7.gallery.data.library.MediaInfoWorker
 import android.content.Context
@@ -131,6 +135,12 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("Device folders in Photos") },
                     supportingContent = { Text("$shown of ${albums.size} folders shown") },
+                    trailingContent = {
+                        Icon(
+                            if (foldersOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (foldersOpen) "Collapse" else "Expand",
+                        )
+                    },
                     modifier = Modifier.clickable { foldersOpen = !foldersOpen },
                 )
             }
@@ -140,7 +150,9 @@ fun SettingsScreen() {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { scope.launch { container.settings.setBucketHidden(album.bucketId, visible) } }
+                            .toggleable(visible, role = Role.Switch) { on ->
+                                scope.launch { container.settings.setBucketHidden(album.bucketId, !on) }
+                            }
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -154,9 +166,7 @@ fun SettingsScreen() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(checked = visible, onCheckedChange = {
-                            scope.launch { container.settings.setBucketHidden(album.bucketId, !it) }
-                        })
+                        Switch(checked = visible, onCheckedChange = null)
                     }
                 }
             }
@@ -169,9 +179,15 @@ fun SettingsScreen() {
                     settings.labelIndexing,
                 ) { on ->
                     if (on) {
-                        scope.launch { container.settings.setLabelIndexing(true) }
-                        LabelIndexWorker.enqueue(context)
-                        MediaInfoWorker.enqueue(context)
+                        // The workers read the setting first: start them once it is saved.
+                        scope.launch {
+                            if (container.settings.setLabelIndexing(true)) {
+                                LabelIndexWorker.enqueue(context)
+                                MediaInfoWorker.enqueue(context)
+                            } else {
+                                actions.message(SAVE_FAILED)
+                            }
+                        }
                     } else {
                         turningOff = Feature.Labels
                     }
@@ -186,8 +202,9 @@ fun SettingsScreen() {
                     settings.faceGrouping,
                 ) { on ->
                     if (on) {
-                        scope.launch { container.settings.setFaceGrouping(true) }
-                        FaceIndexWorker.enqueue(context)
+                        scope.launch {
+                            if (container.settings.setFaceGrouping(true)) FaceIndexWorker.enqueue(context) else actions.message(SAVE_FAILED)
+                        }
                     } else {
                         turningOff = Feature.Faces
                     }
@@ -300,7 +317,7 @@ fun SettingsScreen() {
                     turningOff = null
                     // App scope: the deletion must finish even if Settings is left right away.
                     container.appScope.launch {
-                        if (!turnOff(context, container, feature, delete = true)) actions.message(TURN_OFF_FAILED)
+                        if (!turnOff(context, container, feature, delete = true)) actions.message(SAVE_FAILED)
                     }
                 }) { Text("Turn off and delete") }
             },
@@ -310,7 +327,7 @@ fun SettingsScreen() {
                     TextButton(onClick = {
                         turningOff = null
                         container.appScope.launch {
-                            if (!turnOff(context, container, feature, delete = false)) actions.message(TURN_OFF_FAILED)
+                            if (!turnOff(context, container, feature, delete = false)) actions.message(SAVE_FAILED)
                         }
                     }) { Text("Turn off") }
                 }
@@ -346,7 +363,7 @@ fun SettingsScreen() {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .selectable(selected = settings.theme == mode, onClick = {
+                                .selectable(selected = settings.theme == mode, role = Role.RadioButton, onClick = {
                                     themeDialog = false
                                     scope.launch { container.settings.setTheme(mode) }
                                 })
@@ -381,13 +398,13 @@ private val LICENSES = listOf(
 
 private enum class Feature { Labels, Faces }
 
+private const val SAVE_FAILED = "Couldn't save the setting. Nothing was changed; please try again."
+
 /**
  * Turns an on-device indexing feature off: saves the setting, stops its worker and, when asked,
  * deletes what it stored (the workers check the setting before every write, so none lands after it).
+ * False when the setting couldn't be saved: then nothing was changed.
  */
-private const val TURN_OFF_FAILED = "Couldn't save the setting. Nothing was changed; please try again."
-
-/** False when the setting couldn't be saved: then nothing was changed and the user is told. */
 private suspend fun turnOff(context: Context, container: AppContainer, feature: Feature, delete: Boolean): Boolean {
     // Not saved (storage error): leave everything as it is rather than delete while still "on".
     if (feature == Feature.Faces) {
@@ -436,6 +453,6 @@ private fun SwitchRow(
         headlineContent = { Text(title) },
         supportingContent = { Text(subtitle) },
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
-        modifier = Modifier.clickable(enabled = enabled) { onChange(!checked) },
+        modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
     )
 }

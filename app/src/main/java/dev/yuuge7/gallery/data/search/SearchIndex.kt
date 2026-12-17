@@ -51,7 +51,9 @@ class SearchIndex(db: SearchDatabase, media: StateFlow<List<MediaItem>?>, enable
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** Removes every stored label (the setting was turned off and the user chose to delete them). */
-    /** Call after the setting is saved as off: a worker still running then writes nothing more. */
+    /**
+     * Removes every stored label (the setting was turned off and the user chose to delete them).
+     * Call after the setting is saved as off: a worker still running then writes nothing more.
+     */
     suspend fun deleteAll() = LabelIndexWorker.writeLock.withLock { dao.deleteAll() }
 }

@@ -33,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -102,10 +105,18 @@ fun VideoEditorScreen(
     val scope = rememberCoroutineScope()
 
     val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(ExoMediaItem.fromUri(item.uri))
-            prepare()
-        }
+        ExoPlayer.Builder(context)
+            // As in the viewer: music pauses for the preview, and it pauses when headphones come out.
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                setMediaItem(ExoMediaItem.fromUri(item.uri))
+                prepare()
+            }
     }
     var duration by remember { mutableLongStateOf(item.durationMs.coerceAtLeast(0)) }
     val restored = remember { VideoDraft.decode(draft) }
@@ -202,131 +213,136 @@ fun VideoEditorScreen(
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { close() }) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
-            Text("Edit video", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Button(onClick = { save() }, enabled = changed && progress == null && endMs - startMs >= MIN_CLIP_MS) {
-                Text("Save copy")
-            }
-            Spacer(Modifier.width(8.dp))
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShutterBackgroundColor(AndroidColor.BLACK)
-                        this.player = player
+    MaterialTheme(colorScheme = EditorColors) {
+        // A Surface takes the touches it gets: one on an empty spot must not reach the viewer's
+        // buttons underneath (Delete sits right there).
+        Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { close() }) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
+                    Text("Edit video", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Button(onClick = { save() }, enabled = changed && progress == null && endMs - startMs >= MIN_CLIP_MS) {
+                        Text("Save copy")
                     }
-                },
-                onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (previewError) {
-                Text(
-                    "Can't play this video",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                )
-            }
-        }
-        Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    if (player.isPlaying) player.pause() else {
-                        if (player.currentPosition !in startMs until endMs) player.seekTo(startMs)
-                        player.play()
-                    }
-                }) {
-                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
                 }
-                Text(
-                    "${formatDuration(startMs)} – ${formatDuration(endMs)}  ·  ${formatDuration(endMs - startMs)}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            RangeSlider(
-                value = start..end,
-                onValueChange = { r ->
-                    val minFraction = if (duration > 0) MIN_CLIP_MS.toFloat() / duration else 0f
-                    if (r.endInclusive - r.start >= minFraction) {
-                        if (r.start != start) player.seekTo((r.start * duration).toLong())
-                        else if (r.endInclusive != end) player.seekTo((r.endInclusive * duration).toLong())
-                        start = r.start
-                        end = r.endInclusive
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setShutterBackgroundColor(AndroidColor.BLACK)
+                                this.player = player
+                            }
+                        },
+                        onRelease = { it.player = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (previewError) {
+                        Text(
+                            "Can't play this video",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                        )
                     }
-                },
-                enabled = duration > 0 && progress == null,
-                // The handles sit near the screen edges, where a swipe would otherwise go back.
-                modifier = Modifier.systemGestureExclusion(),
-            )
-            Text("Drag the ends to trim", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = mute,
-                    onClick = { mute = !mute },
-                    label = { Text(if (mute) "Sound removed" else "Remove sound") },
-                    leadingIcon = {
-                        Icon(if (mute) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, null)
-                    },
-                )
+                }
+                Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            if (player.isPlaying) player.pause() else {
+                                if (player.currentPosition !in startMs until endMs) player.seekTo(startMs)
+                                player.play()
+                            }
+                        }) {
+                            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+                        }
+                        Text(
+                            "${formatDuration(startMs)} – ${formatDuration(endMs)}  ·  ${formatDuration(endMs - startMs)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    RangeSlider(
+                        value = start..end,
+                        onValueChange = { r ->
+                            val minFraction = if (duration > 0) MIN_CLIP_MS.toFloat() / duration else 0f
+                            if (r.endInclusive - r.start >= minFraction) {
+                                if (r.start != start) player.seekTo((r.start * duration).toLong())
+                                else if (r.endInclusive != end) player.seekTo((r.endInclusive * duration).toLong())
+                                start = r.start
+                                end = r.endInclusive
+                            }
+                        },
+                        enabled = duration > 0 && progress == null,
+                        // The handles sit near the screen edges, where a swipe would otherwise go back.
+                        modifier = Modifier.systemGestureExclusion(),
+                    )
+                    Text("Drag the ends to trim", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = mute,
+                            onClick = { mute = !mute },
+                            label = { Text(if (mute) "Sound removed" else "Remove sound") },
+                            leadingIcon = {
+                                Icon(if (mute) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, null)
+                            },
+                        )
+                    }
+                }
             }
         }
-    }
 
-    progress?.let { p ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("Saving video") },
-            text = {
-                Column {
-                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    Text(if (copying) "Adding to your library…" else "${(p * 100).toInt()}%")
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                if (!copying) TextButton(onClick = {
-                    // Cancelling the save stops the export too (see export's cancellation).
-                    saveJob?.cancel()
-                    saveJob = null
-                    transformer = null
-                    progress = null
-                }) { Text("Cancel") }
-            },
-        )
-    }
-    failed?.let { text ->
-        AlertDialog(
-            onDismissRequest = { failed = null },
-            title = { Text("Can't save") },
-            text = { Text(text) },
-            confirmButton = { TextButton(onClick = { failed = null }) { Text("OK") } },
-        )
-    }
-    if (confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            title = { Text("Discard changes?") },
-            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose(null) }) { Text("Discard") } },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
-        )
+        progress?.let { p ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Saving video") },
+                text = {
+                    Column {
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text(if (copying) "Adding to your library…" else "${(p * 100).toInt()}%")
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    if (!copying) TextButton(onClick = {
+                        // Cancelling the save stops the export too (see export's cancellation).
+                        saveJob?.cancel()
+                        saveJob = null
+                        transformer = null
+                        progress = null
+                    }) { Text("Cancel") }
+                },
+            )
+        }
+        failed?.let { text ->
+            AlertDialog(
+                onDismissRequest = { failed = null },
+                title = { Text("Can't save") },
+                text = { Text(text) },
+                confirmButton = { TextButton(onClick = { failed = null }) { Text("OK") } },
+            )
+        }
+        if (confirmDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("Discard changes?") },
+                confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose(null) }) { Text("Discard") } },
+                dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+            )
+        }
     }
 }
 

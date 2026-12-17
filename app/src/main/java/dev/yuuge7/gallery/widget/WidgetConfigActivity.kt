@@ -10,7 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +20,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +71,7 @@ import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.RouteCodec
 import dev.yuuge7.gallery.ui.common.Thumbnail
+import dev.yuuge7.gallery.ui.people.NOBODY_YET
 import dev.yuuge7.gallery.ui.theme.GalleryTheme
 
 /** Sets up (or changes) a photo widget: whose photos or which album, and the frame shape. */
@@ -262,7 +264,7 @@ private fun SectionTitle(text: String) {
 private fun ShapeOption(shape: WidgetShape, selected: Boolean, onClick: () -> Unit) {
     val color = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.outline
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onClick)) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.selectable(selected, role = Role.RadioButton, onClick = onClick)) {
         Box(
             Modifier
                 .size(64.dp)
@@ -286,7 +288,7 @@ private fun PeopleList(selected: Set<Long>, onChange: (Set<Long>) -> Unit) {
     if (people.isEmpty()) {
         Text(
             if (!settings.faceGrouping) "Turn on \"Group similar faces\" in Gallery's settings to choose people."
-            else "No people found yet. Gallery is still looking through your photos.",
+            else NOBODY_YET,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -299,7 +301,9 @@ private fun PeopleList(selected: Set<Long>, onChange: (Set<Long>) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = on || selected.size < MAX_PEOPLE) { onChange(if (on) selected - person.id else selected + person.id) }
+                    .toggleable(on, enabled = on || selected.size < MAX_PEOPLE, role = Role.Checkbox) {
+                        onChange(if (on) selected - person.id else selected + person.id)
+                    }
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -324,7 +328,8 @@ private fun ChoiceRow(text: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -395,7 +400,7 @@ private fun AlbumRow(title: String, cover: MediaItem?, selected: Boolean, onClic
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

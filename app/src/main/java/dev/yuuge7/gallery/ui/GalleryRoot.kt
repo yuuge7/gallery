@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui
 
+import androidx.compose.material3.LocalTextStyle
+import dev.yuuge7.gallery.ui.common.BarLabel
 import kotlinx.coroutines.flow.first
 import dev.yuuge7.gallery.OpenRequest
 import dev.yuuge7.gallery.widget.PhotoWidgets
@@ -253,8 +255,10 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     }
 
     Box(Modifier.fillMaxSize()) {
+        val editorOpen = appState.editing != null || appState.editingVideo != null
         AnimatedContent(
             targetState = appState.stack.lastOrNull(),
+            modifier = Modifier.hiddenFromAccessibility(editorOpen || appState.viewer != null || appState.story != null),
             transitionSpec = {
                 val forward = (targetState != null && initialState == null) ||
                     (targetState != null && appState.stack.size > 1 && appState.stack.last() == targetState)
@@ -280,23 +284,23 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         // The reel sits under the viewer: a photo opened from it comes back to the reel on close.
         appState.story?.let { memory ->
             key(memory.key) {
-                StoryScreen(
-                    memory,
-                    held = appState.viewer != null,
-                    onOpen = { item ->
-                        val list = container.timeline.value?.takeIf { all -> all.any { it.id == item.id } }
-                        if (list != null) appState.openViewer(container.timeline, list, item)
-                        else appState.openViewer(liveItems(container.media.media, memory.items), memory.items, item)
-                    },
-                    onClose = { appState.story = null },
-                )
+                Box(Modifier.fillMaxSize().hiddenFromAccessibility(editorOpen || appState.viewer != null)) {
+                    StoryScreen(
+                        memory,
+                        held = appState.viewer != null,
+                        onOpen = { item ->
+                            val list = container.timeline.value?.takeIf { all -> all.any { it.id == item.id } }
+                            if (list != null) appState.openViewer(container.timeline, list, item)
+                            else appState.openViewer(liveItems(container.media.media, memory.items), memory.items, item)
+                        },
+                        onClose = { appState.story = null },
+                    )
+                }
             }
         }
         appState.viewer?.let { session ->
             key(session) {
-                // Under an open editor the viewer's buttons must not reach TalkBack or switch access.
-                val covered = appState.editing != null || appState.editingVideo != null
-                Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics { } else Modifier)) {
+                Box(Modifier.fillMaxSize().hiddenFromAccessibility(editorOpen)) {
                     ViewerScreen(session, onClosed = { appState.closeViewer() })
                 }
             }
@@ -319,6 +323,10 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         }
     }
 }
+
+/** What an open viewer, story or editor covers must not be reachable with TalkBack or switch access. */
+private fun Modifier.hiddenFromAccessibility(hidden: Boolean): Modifier =
+    if (hidden) clearAndSetSemantics { } else this
 
 @Composable
 private fun Tabs(appState: AppState, partial: Boolean, onManageAccess: () -> Unit) {
@@ -355,6 +363,6 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
         selected = selected,
         onClick = { if (selected) onReselect() else appState.tab = tab },
         icon = { Icon(if (selected) selectedIcon else icon, contentDescription = null) },
-        label = { Text(label) },
+        label = { BarLabel(label, style = LocalTextStyle.current) },
     )
 }

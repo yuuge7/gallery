@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui.collections
 
+import androidx.compose.foundation.layout.heightIn
+import dev.yuuge7.gallery.ui.common.BarLabel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.combinedClickable
@@ -190,12 +192,12 @@ private fun ShortcutTile(icon: ImageVector, label: String, onClick: () -> Unit) 
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .heightIn(min = 56.dp),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
-            Text(label, style = MaterialTheme.typography.titleSmall)
+            BarLabel(label, style = MaterialTheme.typography.titleSmall)
         }
     }
 }
@@ -214,7 +216,7 @@ private fun AlbumCard(
         Column(
             Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+                .combinedClickable(onClick = onOpen, onLongClickLabel = "Folder options", onLongClick = { menu = true })
         ) {
             Box {
                 Thumbnail(

@@ -94,6 +94,10 @@ abstract class LibraryDao {
     @Query("UPDATE media_info SET color = :color WHERE mediaId = :mediaId AND dateModified = :dateModified")
     abstract suspend fun setColor(mediaId: Long, dateModified: Long, color: Int)
 
+    /** Only its position, and only on the row of the same file version. */
+    @Query("UPDATE media_info SET latitude = :latitude, longitude = :longitude, place = :place WHERE mediaId = :mediaId AND dateModified = :dateModified")
+    abstract suspend fun setPosition(mediaId: Long, dateModified: Long, latitude: Double, longitude: Double, place: String?)
+
     /** Photos really deleted from the device (see GoneIds): nothing about them is kept. */
     @Transaction
     open suspend fun forget(ids: List<Long>) {
@@ -114,9 +118,6 @@ abstract class LibraryDao {
 
     @Query("SELECT mediaId FROM user_album_items WHERE albumId = :albumId")
     abstract fun observeAlbumMedia(albumId: Long): Flow<List<Long>>
-
-    @Query("SELECT mediaId FROM user_album_items WHERE albumId = :albumId")
-    abstract suspend fun albumMedia(albumId: Long): List<Long>
 
     @Query("SELECT * FROM user_albums")
     abstract suspend fun albums(): List<UserAlbumEntity>

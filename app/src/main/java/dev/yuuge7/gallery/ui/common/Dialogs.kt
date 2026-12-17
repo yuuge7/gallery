@@ -158,6 +158,7 @@ fun TextInputDialog(
     initial: String,
     confirm: String,
     onDismiss: () -> Unit,
+    label: String = "Name",
     /** Why [onConfirm] can't take this text, shown under the field; null when it can. */
     error: (String) -> String? = { null },
     onConfirm: (String) -> Unit,
@@ -174,6 +175,7 @@ fun TextInputDialog(
             OutlinedTextField(
                 value = field,
                 onValueChange = { field = it },
+                label = { Text(label) },
                 singleLine = true,
                 isError = problem != null,
                 supportingText = problem?.let { { Text(it) } },

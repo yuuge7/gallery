@@ -54,7 +54,6 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
         var detector: FaceDetector? = null
         var embedder: FaceEmbedder? = null
         try {
-            // Photos taken while a pass runs are picked up by the next pass, not left for the next launch.
             // Detection got better: look at every photo again (kept faces keep their person).
             if ((dao.meta(KEY_DETECTION) ?: 0L) < DETECTION_VERSION) {
                 dao.invalidateIndexed()
@@ -65,6 +64,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 dao.invalidateWithFaces()
                 dao.setMeta(FaceMetaEntity(KEY_EMBEDDING, EMBEDDING_VERSION))
             }
+            // Photos taken while a pass runs are picked up by the next pass, not left for the next launch.
             repeat(MAX_PASSES) {
                 val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
@@ -259,7 +259,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         /**
          * [unclear] = false skips blurry faces still waiting for a person: they rarely fit anyone
-         * and re-scoring them against everyone every 25 photos adds up; the end of a pass does it.
+         * and re-scoring them against everyone every 50 photos adds up; the end of a pass does it.
          */
         internal suspend fun clusterLocked(dao: FaceDao, unclear: Boolean = true, allScanned: Boolean = false) {
             // Regroup once a pending re-scan is through, so it sees how sharp every face is.

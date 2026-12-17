@@ -129,11 +129,23 @@ class People(
     /**
      * "Not this person": these photos stop counting for [personId]. Their faces are grouped
      * again right away, so they can land with the person they really show (never this one).
+     * Returns what changed, for [undo].
      */
-    suspend fun exclude(personId: Long, mediaIds: List<Long>) = lock.withLock {
-        dao.reject(personId, mediaIds)
-        recompute(personId)
-        withContext(Dispatchers.Default) { FaceIndexWorker.clusterLocked(dao) }
+    suspend fun exclude(personId: Long, mediaIds: List<Long>): PeopleChange = lock.withLock {
+        withContext(Dispatchers.Default) {
+            val before = dao.snapshot()
+            dao.reject(personId, mediaIds)
+            recompute(personId)
+            FaceIndexWorker.clusterLocked(dao)
+            PeopleChange(before, dao.snapshot())
+        }
+    }
+
+    suspend fun undo(change: PeopleChange) = lock.withLock {
+        withContext(Dispatchers.Default) {
+            dao.undo(change)
+            change.touched.forEach { recompute(it) }
+        }
     }
 
     /**

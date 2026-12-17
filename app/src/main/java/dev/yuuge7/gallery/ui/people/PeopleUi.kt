@@ -59,7 +59,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import dev.yuuge7.gallery.ui.MediaAccess
+import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.mediaAccess
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +87,7 @@ import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import dev.yuuge7.gallery.ui.grid.Grouping
 import dev.yuuge7.gallery.ui.grid.MediaGrid
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @Composable
@@ -160,6 +163,7 @@ fun PersonScreen(personId: Long) {
     var selection by remember { mutableStateOf(emptySet<Long>()) }
     var renaming by remember { mutableStateOf(false) }
     var merging by remember { mutableStateOf(false) }
+    var mergeWith by remember { mutableStateOf<PersonRow?>(null) }
     var menu by remember { mutableStateOf(false) }
     var seen by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
@@ -233,8 +237,10 @@ fun PersonScreen(personId: Long) {
                     IconButton(onClick = {
                         val ids = selection.toList()
                         selection = emptySet()
-                        container.appScope.launch { people.exclude(personId, ids) }
-                        actions.message(if (ids.size == 1) "Removed 1 photo from this person" else "Removed ${ids.size} photos from this person")
+                        val removal = container.appScope.async { people.exclude(personId, ids) }
+                        actions.messageWithUndo(if (ids.size == 1) "Removed 1 photo from this person" else "Removed ${ids.size} photos from this person") {
+                            container.appScope.launch { people.undo(removal.await()) }
+                        }
                     }) {
                         Icon(Icons.Outlined.PersonRemove, "Not this person")
                     }
@@ -275,7 +281,7 @@ fun PersonScreen(personId: Long) {
                         ) {
                             FaceAvatar(p, 72.dp)
                             Spacer(Modifier.width(16.dp))
-                            Column(Modifier.clickable { renaming = true }) {
+                            Column(Modifier.clickable(onClickLabel = if (p.name == null) "Add a name" else "Rename", role = Role.Button) { renaming = true }) {
                                 Text(
                                     p.name ?: "Add a name",
                                     style = MaterialTheme.typography.headlineSmall,
@@ -323,6 +329,22 @@ fun PersonScreen(personId: Long) {
             },
         )
     }
+    mergeWith?.let { other ->
+        ConfirmDialog(
+            title = "Combine these people?",
+            text = listOfNotNull(other.name?.let { "\"$it\" and" }, "${other.photoCount} ${if (other.photoCount == 1) "photo" else "photos"}")
+                .joinToString(" ") + " will be added to this person. This can't be undone.",
+            confirm = "Combine",
+            onDismiss = { mergeWith = null },
+            onConfirm = {
+                mergeWith = null
+                merging = false
+                // Pull the other person into this one, so this page stays valid.
+                container.appScope.launch { people.merge(from = other.id, into = personId) }
+                actions.message("Combined")
+            },
+        )
+    }
     if (merging) {
         ModalBottomSheet(onDismissRequest = { merging = false }) {
             Column(Modifier.navigationBarsPadding()) {
@@ -342,6 +364,12 @@ fun PersonScreen(personId: Long) {
                 val list = candidates
                 if (list == null) {
                     Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                } else if (list.isEmpty()) {
+                    Text(
+                        "There is nobody else to combine with yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
+                    )
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(96.dp),
@@ -349,12 +377,7 @@ fun PersonScreen(personId: Long) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(list, key = { it.id }) { other ->
-                            PersonTile(other, avatar = 72.dp) {
-                                merging = false
-                                // Pull the other person into this one, so this page stays valid.
-                                container.appScope.launch { people.merge(from = other.id, into = personId) }
-                                actions.message("Combined")
-                            }
+                            PersonTile(other, avatar = 72.dp) { mergeWith = other }
                         }
                     }
                 }
@@ -498,7 +521,9 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
                     when {
                         !settings.faceGrouping -> "Turn on \"Group similar faces\" in Settings to see people here."
                         partial -> "Allow access to all photos to see the people in them."
-                        else -> "Gallery is finding faces on this device. Everyone seen in at least ${People.MIN_PHOTOS} photos will show up here."
+                        rememberFindingFaces() ->
+                            "Gallery is finding faces on this device. Everyone seen in at least ${People.MIN_PHOTOS} photos will show up here."
+                        else -> NOBODY_YET
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -546,6 +571,19 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
             }
         }
     }
+}
+
+/** Shown when every photo was looked at and there is nobody to list. */
+const val NOBODY_YET = "Nobody is in at least ${People.MIN_PHOTOS} photos yet. New photos are looked at automatically."
+
+/** True while photos are being looked at for faces, or about to be. */
+@Composable
+fun rememberFindingFaces(): Boolean {
+    val context = LocalContext.current
+    // Null until read: "finding" is then the safer thing to say than "nobody".
+    val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(FaceIndexWorker.WORK_NAME) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    return work?.any { !it.state.isFinished } ?: true
 }
 
 private const val MAX_PERSON_NAME = 50

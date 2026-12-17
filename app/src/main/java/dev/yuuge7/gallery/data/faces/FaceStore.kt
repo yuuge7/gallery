@@ -2,6 +2,7 @@ package dev.yuuge7.gallery.data.faces
 
 import androidx.room.ColumnInfo
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
@@ -20,7 +21,7 @@ class FaceEntity(
     val top: Float,
     val right: Float,
     val bottom: Float,
-    /** L2-normalized 128-float embedding, little-endian. */
+    /** L2-normalized float embedding ([FaceEmbedder]), little-endian. */
     val embedding: ByteArray,
     val personId: Long? = null,
     /** Legacy "not this person" flag (schema 2). Since schema 3 that lives in [FaceRejectionEntity]. */
@@ -31,7 +32,7 @@ class FaceEntity(
 
 /** The user said this face is not this person; it may still belong to someone else. */
 @Entity(tableName = "face_rejections", primaryKeys = ["faceId", "personId"])
-class FaceRejectionEntity(val faceId: Long, val personId: Long)
+data class FaceRejectionEntity(val faceId: Long, val personId: Long)
 
 /** Small key/value table for face grouping state, e.g. which grouping version made the groups. */
 @Entity(tableName = "face_meta")
@@ -83,6 +84,36 @@ class FaceRow(
 
 /** One person's faces after grouping; [personId] ≤ 0 means a new person. */
 class GroupWrite(val personId: Long, val faceIds: List<Long>, val centroid: ByteArray, val coverFaceId: Long? = null)
+
+data class FaceOwner(val id: Long, val personId: Long?)
+
+/** Who every face belongs to and what the user said about it at one moment. */
+class PeopleSnapshot(
+    owners: List<FaceOwner>,
+    val people: List<PersonEntity>,
+    val rejections: Set<FaceRejectionEntity>,
+) {
+    val owners: Map<Long, Long?> = owners.associate { it.id to it.personId }
+}
+
+/** What one edit changed between two snapshots: enough to take back that edit and nothing else. */
+class PeopleChange(before: PeopleSnapshot, after: PeopleSnapshot) {
+    /** Faces that changed hands, by the person they had before (null: nobody). */
+    val facesByOldPerson: Map<Long?, List<Long>> = before.owners.entries
+        .filter { (face, person) -> face in after.owners && after.owners[face] != person }
+        .groupBy({ it.value }, { it.key })
+
+    /** People who gained or lost faces. */
+    val touched: Set<Long> = facesByOldPerson.flatMapTo(HashSet()) { (person, faces) ->
+        faces.mapNotNull(after.owners::get) + listOfNotNull(person)
+    }
+    val removedPeople: List<PersonEntity> = after.people.mapTo(HashSet()) { it.id }
+        .let { left -> before.people.filter { it.id !in left } }
+    val covers: Map<Long, Long> = before.people.filter { it.id in touched }
+        .mapNotNull { p -> p.coverFaceId?.let { p.id to it } }.toMap()
+    val addedRejections: List<FaceRejectionEntity> = (after.rejections - before.rejections).toList()
+    val removedRejections: List<FaceRejectionEntity> = (before.rejections - after.rejections).toList()
+}
 
 @Entity(tableName = "people")
 class PersonEntity(
@@ -162,9 +193,6 @@ abstract class FaceDao {
 
     @Query("SELECT * FROM face_indexed")
     abstract suspend fun indexed(): List<FaceIndexedEntity>
-
-    @Query("SELECT * FROM faces WHERE personId IS NULL AND excluded = 0 ORDER BY id")
-    abstract suspend fun unassignedFaces(): List<FaceEntity>
 
     @Query("SELECT * FROM faces WHERE personId = :personId AND excluded = 0")
     abstract suspend fun facesOf(personId: Long): List<FaceEntity>
@@ -262,9 +290,6 @@ abstract class FaceDao {
     @Query("DELETE FROM face_indexed WHERE mediaId IN (:ids)")
     protected abstract suspend fun deleteIndexedFor(ids: List<Long>)
 
-    @Query("UPDATE faces SET personId = :personId WHERE id = :faceId")
-    abstract suspend fun assign(faceId: Long, personId: Long)
-
     @Query("UPDATE people SET centroid = :centroid, faceCount = :count WHERE id = :personId")
     abstract suspend fun updateCentroid(personId: Long, centroid: ByteArray, count: Int)
 
@@ -296,6 +321,38 @@ abstract class FaceDao {
                 unassign(faces)
             }
         }
+    }
+
+    @Query("SELECT id, personId FROM faces")
+    protected abstract suspend fun owners(): List<FaceOwner>
+
+    @Transaction
+    open suspend fun snapshot() = PeopleSnapshot(owners(), people(), rejections().toSet())
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertPeople(people: List<PersonEntity>)
+
+    @Delete
+    protected abstract suspend fun deleteRejections(rows: List<FaceRejectionEntity>)
+
+    /**
+     * Takes back [change]: faces return to the person they had, with the name and cover of people who
+     * were gone. People the user merged away since then don't come back.
+     */
+    @Transaction
+    open suspend fun undo(change: PeopleChange) {
+        insertPeople(change.removedPeople)
+        val existing = people().mapTo(HashSet()) { it.id }
+        for ((person, faces) in change.facesByOldPerson) {
+            if (person != null && person !in existing) continue
+            faces.chunked(500).forEach { if (person == null) unassign(it) else setPerson(it, person) }
+        }
+        deleteRejections(change.addedRejections)
+        insertRejections(change.removedRejections)
+        change.covers.forEach { (person, face) -> setCover(person, face) }
+        deleteEmptyPeople()
+        deleteStaleRejections()
+        fixCovers()
     }
 
     @Query("DELETE FROM people WHERE id NOT IN (SELECT DISTINCT personId FROM faces WHERE personId IS NOT NULL AND excluded = 0)")

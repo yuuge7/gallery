@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,10 +70,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.decodeBitmap
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.common.BarLabel
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.viewer.ZoomState
@@ -92,7 +98,7 @@ private enum class Tool(val label: String, val icon: ImageVector) {
 
 private data class AspectOption(val label: String, val ratio: Float?)
 
-private val EditorColors = darkColorScheme(
+internal val EditorColors = darkColorScheme(
     primary = Color(0xFFA8C7FA),
     onPrimary = Color(0xFF062E6F),
     secondaryContainer = Color(0xFF004A77),
@@ -335,7 +341,7 @@ fun EditorScreen(
                         Column(
                             Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { tool = t }
+                                .selectable(active, role = Role.Tab) { tool = t }
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -352,9 +358,8 @@ fun EditorScreen(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(
+                            BarLabel(
                                 t.label,
-                                style = MaterialTheme.typography.labelMedium,
                                 color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -443,7 +448,12 @@ private fun AdjustTools(
                 value = value,
                 onValueChange = { onValue(selected, if (kotlin.math.abs(it) < 0.03f) 0f else it) },
                 valueRange = -1f..1f,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics {
+                        contentDescription = selected.label
+                        stateDescription = (value * 100).roundToInt().toString()
+                    },
             )
             Text(
                 (value * 100).roundToInt().toString(),
@@ -464,7 +474,9 @@ private fun AdjustTools(
                     Modifier
                         .width(72.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(a) }
+                        .selectable(active, role = Role.RadioButton) { onSelect(a) }
+                        // The ring around a changed one says the same to the eye.
+                        .semantics { if (changed) stateDescription = "${(params.value(a) * 100).roundToInt()}" }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -479,7 +491,7 @@ private fun AdjustTools(
                         Icon(a.icon, contentDescription = null)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(a.label, style = MaterialTheme.typography.labelSmall)
+                    BarLabel(a.label, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -505,7 +517,9 @@ private fun FilterTools(
             Slider(
                 value = params.filterStrength,
                 onValueChange = onStrength,
-                modifier = Modifier.padding(horizontal = 24.dp),
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .semantics { contentDescription = "${params.filter.label} strength" },
             )
         } else {
             Spacer(Modifier.height(48.dp))
@@ -520,7 +534,7 @@ private fun FilterTools(
                 Column(
                     Modifier
                         .width(72.dp)
-                        .clickable { onFilter(f) },
+                        .selectable(active, role = Role.RadioButton) { onFilter(f) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
@@ -540,9 +554,8 @@ private fun FilterTools(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(
+                    BarLabel(
                         f.label,
-                        style = MaterialTheme.typography.labelMedium,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -556,7 +569,7 @@ private fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
         Modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

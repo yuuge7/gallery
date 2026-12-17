@@ -115,7 +115,7 @@ abstract class SearchDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao
 
     companion object {
-        /** Bump with a new migration in [MIGRATIONS] (SearchDatabaseTest checks there is one). */
+        /** Bump with a new migration in [MIGRATIONS] (AuditRound3Test checks there is one). */
         const val VERSION = 5
 
         /**
