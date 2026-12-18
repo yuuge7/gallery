@@ -140,8 +140,17 @@ abstract class LibraryDao {
         deleteAlbumRow(id)
     }
 
+    /** Row ids; -1 for an item the album already had. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    abstract suspend fun addItems(rows: List<UserAlbumItemEntity>)
+    abstract suspend fun addItems(rows: List<UserAlbumItemEntity>): List<Long>
+
+    /** The album and its items in one go: a failure leaves no empty album holding the name. */
+    @Transaction
+    open suspend fun createAlbum(album: UserAlbumEntity, mediaIds: List<Long>): Long {
+        val id = insertAlbum(album)
+        mediaIds.chunked(500).forEach { chunk -> addItems(chunk.map { UserAlbumItemEntity(id, it, album.createdAt) }) }
+        return id
+    }
 
     @Query("DELETE FROM user_album_items WHERE albumId = :albumId AND mediaId IN (:ids)")
     abstract suspend fun removeItems(albumId: Long, ids: List<Long>)

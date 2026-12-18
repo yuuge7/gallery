@@ -130,15 +130,13 @@ class Library(
         items?.filter { it.id in set }
     }.flowOn(Dispatchers.Default)
 
-    suspend fun createAlbum(name: String, items: List<MediaItem>): Long {
-        val id = dao.insertAlbum(UserAlbumEntity(name = name.trim(), createdAt = System.currentTimeMillis()))
-        addTo(id, items)
-        return id
-    }
+    suspend fun createAlbum(name: String, items: List<MediaItem>): Long =
+        dao.createAlbum(UserAlbumEntity(name = name.trim(), createdAt = System.currentTimeMillis()), items.map { it.id })
 
-    suspend fun addTo(albumId: Long, items: List<MediaItem>) {
+    /** Returns how many of [items] were new to the album. */
+    suspend fun addTo(albumId: Long, items: List<MediaItem>): Int {
         val now = System.currentTimeMillis()
-        items.chunked(500).forEach { chunk -> dao.addItems(chunk.map { UserAlbumItemEntity(albumId, it.id, now) }) }
+        return items.chunked(500).sumOf { chunk -> dao.addItems(chunk.map { UserAlbumItemEntity(albumId, it.id, now) }).count { it != -1L } }
     }
 
     suspend fun removeFrom(albumId: Long, items: List<MediaItem>) =

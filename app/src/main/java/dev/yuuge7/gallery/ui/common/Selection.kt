@@ -27,6 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -150,6 +153,21 @@ fun LibrarySelectionBar(selected: List<MediaItem>, userAlbumId: Long? = null, on
  * MediaGrid does this too, but it isn't shown while the list is empty, and then "3 selected" would
  * stay up over the empty screen with actions for nothing. Null [items] (still loading) keeps it.
  */
+/**
+ * A selection of media ids kept, like the screen it is on, when Android ends the process in the
+ * background. One bigger than [MAX_SAVED_SELECTION] is dropped then: saved state has a size limit.
+ */
+@Composable
+fun rememberSelection(vararg inputs: Any?): MutableState<Set<Long>> =
+    rememberSaveable(*inputs, saver = SelectionSaver) { mutableStateOf(emptySet()) }
+
+const val MAX_SAVED_SELECTION = 5_000
+
+private val SelectionSaver: Saver<MutableState<Set<Long>>, LongArray> = Saver(
+    save = { state -> state.value.takeIf { it.size <= MAX_SAVED_SELECTION }?.toLongArray() ?: LongArray(0) },
+    restore = { mutableStateOf(it.toSet()) },
+)
+
 @Composable
 fun PruneSelection(items: List<MediaItem>?, selection: Set<Long>, onChange: (Set<Long>) -> Unit) {
     val current by rememberUpdatedState(selection)

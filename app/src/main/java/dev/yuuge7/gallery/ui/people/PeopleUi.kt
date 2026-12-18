@@ -60,6 +60,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import dev.yuuge7.gallery.ui.MediaAccess
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.mediaAccess
@@ -83,8 +85,11 @@ import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.Tab
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
+import dev.yuuge7.gallery.ui.common.rememberSelection
 import dev.yuuge7.gallery.ui.common.TextInputDialog
+import dev.yuuge7.gallery.ui.common.nameLength
 import dev.yuuge7.gallery.ui.grid.Grouping
 import dev.yuuge7.gallery.ui.grid.MediaGrid
 import kotlinx.coroutines.async
@@ -130,7 +135,7 @@ fun PeopleRow(
             Column(
                 Modifier
                     .width(76.dp)
-                    .clickable { onOpen(person) },
+                    .clickable(role = Role.Button) { onOpen(person) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 FaceAvatar(person, 72.dp)
@@ -160,7 +165,7 @@ fun PersonScreen(personId: Long) {
     val person = rows?.firstOrNull { it.id == personId }
     val mediaFlow = remember(personId) { people.mediaOf(personId) }
     val items by mediaFlow.collectAsStateWithLifecycle(initialValue = null)
-    var selection by remember { mutableStateOf(emptySet<Long>()) }
+    var selection by rememberSelection()
     var renaming by remember { mutableStateOf(false) }
     var merging by remember { mutableStateOf(false) }
     var mergeWith by remember { mutableStateOf<PersonRow?>(null) }
@@ -168,6 +173,8 @@ fun PersonScreen(personId: Long) {
     var seen by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val list = items
+    // A photo trashed or deleted elsewhere must not stay counted in "2 selected" or "Not this person".
+    PruneSelection(list, selection) { selection = it }
 
     // The person can disappear (merged elsewhere, all photos removed, face grouping turned off, or
     // gone while the app was closed and this page restored); leave the page then.
@@ -332,8 +339,7 @@ fun PersonScreen(personId: Long) {
     mergeWith?.let { other ->
         ConfirmDialog(
             title = "Combine these people?",
-            text = listOfNotNull(other.name?.let { "\"$it\" and" }, "${other.photoCount} ${if (other.photoCount == 1) "photo" else "photos"}")
-                .joinToString(" ") + " will be added to this person. This can't be undone.",
+            text = mergeText(other, person?.name),
             confirm = "Combine",
             onDismiss = { mergeWith = null },
             onConfirm = {
@@ -432,7 +438,9 @@ fun PersonTile(person: PersonRow, avatar: Dp = 88.dp, onOpen: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
+            // Dimmed is how a hidden person looks; TalkBack says it.
+            .semantics(mergeDescendants = true) { if (person.hidden) stateDescription = "Hidden" }
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -573,6 +581,17 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
     }
 }
 
+/** What combining [other] into a person named [keptName] (null: no name yet) does, for its confirmation. */
+internal fun mergeText(other: PersonRow, keptName: String?): String {
+    val photos = "${other.photoCount} ${if (other.photoCount == 1) "photo" else "photos"}"
+    val name = when {
+        other.name == null -> ""
+        keptName == null -> " This person will be called \"${other.name}\"."
+        else -> " The name \"${other.name}\" will be dropped; this person stays \"$keptName\"."
+    }
+    return "$photos will be added to this person.$name This can't be undone."
+}
+
 /** Shown when every photo was looked at and there is nobody to list. */
 const val NOBODY_YET = "Nobody is in at least ${People.MIN_PHOTOS} photos yet. New photos are looked at automatically."
 
@@ -590,4 +609,4 @@ private const val MAX_PERSON_NAME = 50
 
 /** Names are shown on avatars, widgets and search chips: a long one only gets cut off. */
 fun personNameError(name: String): String? =
-    if (name.trim().length > MAX_PERSON_NAME) "Use at most $MAX_PERSON_NAME characters" else null
+    if (name.nameLength() > MAX_PERSON_NAME) "Use at most $MAX_PERSON_NAME characters" else null

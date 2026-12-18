@@ -441,13 +441,15 @@ abstract class FaceDao {
     @Query("DELETE FROM face_rejections WHERE personId = :personId AND faceId IN (SELECT id FROM faces WHERE personId = :personId)")
     protected abstract suspend fun deleteSelfRejections(personId: Long)
 
+    /** [name], when given, goes to [into] in the same transaction, so it can't be lost with [from]. */
     @Transaction
-    open suspend fun merge(from: Long, into: Long) {
+    open suspend fun merge(from: Long, into: Long, name: String? = null) {
         moveFaces(from, into)
         moveRejections(from, into)
         // The user says they are one person: answers that kept them apart no longer hold.
         deleteSelfRejections(into)
         deletePerson(from)
+        if (name != null) rename(into, name)
     }
 
     @Query("DELETE FROM people WHERE id IN (:ids)")

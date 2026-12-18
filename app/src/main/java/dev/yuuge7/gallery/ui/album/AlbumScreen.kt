@@ -18,6 +18,7 @@ import dev.yuuge7.gallery.data.KindFilter
 import dev.yuuge7.gallery.data.sortedFor
 import dev.yuuge7.gallery.ui.albums.albumNameError
 import dev.yuuge7.gallery.ui.common.PruneSelection
+import dev.yuuge7.gallery.ui.common.rememberSelection
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import kotlinx.coroutines.flow.map
 import androidx.activity.compose.BackHandler
@@ -90,7 +91,7 @@ fun AlbumScreen(source: MediaSource) {
     val items by flow.collectAsStateWithLifecycle(initialValue = null)
     // The same zoom level as Photos: pinching here changes it there too, and it is kept.
     val level = settings.gridLevel
-    var selection by remember(source) { mutableStateOf(emptySet<Long>()) }
+    var selection by rememberSelection(source)
     var menu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -294,7 +295,7 @@ fun TrashScreen() {
     val container = LocalAppContainer.current
     val actions = LocalMediaActions.current
     val items by container.media.trash.collectAsStateWithLifecycle()
-    var selection by remember { mutableStateOf(emptySet<Long>()) }
+    var selection by rememberSelection()
     var confirm by remember { mutableStateOf<List<MediaItem>?>(null) }
     var menu by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()

@@ -197,6 +197,13 @@ object DuplicateFinder {
     private const val BIG_BUCKET_WINDOW = 64
 
     /**
+     * Similar shots: each photo is compared with at most this many next ones in time. Thousands taken
+     * in one minute (scans, a timelapse) would otherwise cost n² checks; a burst still forms one group,
+     * since neighbours link through each other.
+     */
+    private const val BURST_WINDOW = 64
+
+    /**
      * Groups photos that look alike. Nothing is decided here: the caller shows the groups and the
      * user chooses what, if anything, goes to the trash. [notDuplicates] are pairs the user said
      * are different photos; they never end up in the same group because of each other.
@@ -288,7 +295,7 @@ object DuplicateFinder {
         val byTime = photos.indices.sortedBy { photos[it].dateTaken }
         for (x in byTime.indices) {
             var y = x + 1
-            while (y < byTime.size && photos[byTime[y]].dateTaken - photos[byTime[x]].dateTaken <= BURST_MS) {
+            while (y < byTime.size && y - x <= BURST_WINDOW && photos[byTime[y]].dateTaken - photos[byTime[x]].dateTaken <= BURST_MS) {
                 val i = byTime[x]
                 val j = byTime[y]
                 if (ImageHash.distance(hash[i], hash[j]) <= SIMILAR_DISTANCE &&

@@ -28,7 +28,6 @@ import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
 import dev.yuuge7.gallery.ui.mediaAccess
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,12 +57,12 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (!Originals.locationReadable(applicationContext)) {
             container.settings.setPositionsRead(false)
         } else if (!container.settings.positionsRead()) {
-            if (!readMissingPositions(container.media.media.filterNotNull().first(), dao, places)) return Result.retry()
+            if (!readMissingPositions(container.media.current() ?: return Result.retry(), dao, places)) return Result.retry()
             container.settings.setPositionsRead(true)
         }
         try {
             repeat(MAX_PASSES) {
-                val items = container.media.media.filterNotNull().first()
+                val items = container.media.current() ?: return Result.retry()
                 val known = dao.infoVersions().associateBy { it.mediaId }
                 val gone = container.media.goneIds(known.keys, items)
                 if (gone.isNotEmpty()) writeLock.withLock { dao.forget(gone) }

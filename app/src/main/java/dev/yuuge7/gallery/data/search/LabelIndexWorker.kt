@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data.search
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.util.Log
 import android.util.Size
 import androidx.work.Constraints
@@ -22,7 +23,6 @@ import dev.yuuge7.gallery.data.await
 import dev.yuuge7.gallery.ui.MediaAccess
 import dev.yuuge7.gallery.ui.mediaAccess
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,7 +47,7 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         try {
             // Photos taken while a pass runs are picked up by the next pass, not left for the next launch.
             repeat(MAX_PASSES) {
-                val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
+                val images = (container.media.current() ?: return Result.retry()).filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
                 val gone = container.media.goneIds(indexed.keys, images)
                 if (gone.isNotEmpty()) writeLock.withLock { if (enabled()) dao.forget(gone) }
@@ -59,6 +59,10 @@ class LabelIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     return if (enabled()) Result.retry() else Result.success()
                 }
             }
+        } catch (e: SQLiteException) {
+            // Storage full or the database busy: a failure would stop indexing until the next launch.
+            Log.w(TAG, "Label index write failed", e)
+            return Result.retry()
         } finally {
             if (labeler.isInitialized()) labeler.value.close()
         }

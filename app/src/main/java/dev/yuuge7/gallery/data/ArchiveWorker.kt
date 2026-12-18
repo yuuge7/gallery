@@ -28,7 +28,6 @@ import dev.yuuge7.gallery.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,7 +56,8 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             if (!idsFile.isFile) return fail(target, "The zip was interrupted. Please try again.")
             val ids = withContext(Dispatchers.IO) { idsFile.readLines() }.mapNotNull { it.trim().toLongOrNull() }
             val container = (applicationContext as GalleryApp).container
-            val byId = container.media.media.filterNotNull().first().associateBy { it.id }
+            val library = container.media.current() ?: return Result.retry().also { keepIds = true }
+            val byId = library.associateBy { it.id }
             val items = ids.mapNotNull(byId::get).sortedBy { it.dateTaken }
             if (items.isEmpty()) return fail(target, "Nothing to archive")
             startForeground(name, 0)
@@ -287,11 +287,22 @@ object ArchiveNames {
             var candidate = clean
             var n = 2
             while (!used.add(candidate.lowercase())) {
-                candidate = "$base ($n)$ext"
+                candidate = fit(base, " ($n)$ext")
                 n++
             }
             candidate
         }
+    }
+
+    /** Longest file name most file systems take, in UTF-8 bytes. */
+    private const val MAX_NAME_BYTES = 255
+
+    /** [base] shortened (never inside a character) so that it and [tail] fit in [MAX_NAME_BYTES]. */
+    private fun fit(base: String, tail: String): String {
+        val room = MAX_NAME_BYTES - tail.toByteArray().size
+        var end = base.length
+        while (end > 0 && base.substring(0, end).toByteArray().size > room) end = base.offsetByCodePoints(end, -1)
+        return base.substring(0, end) + tail
     }
 
     private val UNSAFE = Regex("""[\\/:*?"<>|\u0000-\u001F]""")

@@ -10,6 +10,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.database.sqlite.SQLiteException
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
@@ -27,7 +28,6 @@ import dev.yuuge7.gallery.ui.mediaAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,7 +66,7 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
             }
             // Photos taken while a pass runs are picked up by the next pass, not left for the next launch.
             repeat(MAX_PASSES) {
-                val images = container.media.media.filterNotNull().first().filter { !it.isVideo }
+                val images = (container.media.current() ?: return Result.retry()).filter { !it.isVideo }
                 val indexed = dao.indexed().associate { it.mediaId to it.dateModified }
                 val gone = container.media.goneIds(indexed.keys, images)
                 if (gone.isNotEmpty() && enabled()) {
@@ -132,6 +132,10 @@ class FaceIndexWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 if (isStopped) return Result.retry()
                 cluster(dao)
             }
+        } catch (e: SQLiteException) {
+            // Storage full or the database busy: a failure would stop indexing until the next launch.
+            Log.w(TAG, "Face index write failed", e)
+            return Result.retry()
         } finally {
             detector?.close()
             embedder?.close()

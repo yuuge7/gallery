@@ -1,5 +1,6 @@
 # Gradle and build output
 .gradle/
+.claude/
 build/
 .kotlin/
 .cxx/

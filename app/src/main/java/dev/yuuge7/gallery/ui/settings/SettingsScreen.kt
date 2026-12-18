@@ -76,6 +76,8 @@ fun SettingsScreen() {
     val scope = rememberCoroutineScope()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val albums by container.media.albums.collectAsStateWithLifecycle()
+    // Null until the library is first read: until then there are no folders to count yet.
+    val libraryRead = container.media.media.collectAsStateWithLifecycle().value != null
     var themeDialog by remember { mutableStateOf(false) }
     var licensesDialog by remember { mutableStateOf(false) }
     var foldersOpen by remember { mutableStateOf(false) }
@@ -108,7 +110,7 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("Theme") },
                     supportingContent = { Text(settings.theme.label) },
-                    modifier = Modifier.clickable { themeDialog = true },
+                    modifier = Modifier.clickable(role = Role.Button) { themeDialog = true },
                 )
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -134,14 +136,14 @@ fun SettingsScreen() {
                 val shown = albums.count { it.bucketId !in settings.hiddenBuckets }
                 ListItem(
                     headlineContent = { Text("Device folders in Photos") },
-                    supportingContent = { Text("$shown of ${albums.size} folders shown") },
+                    supportingContent = { Text(if (libraryRead) "$shown of ${albums.size} folders shown" else "Reading folders…") },
                     trailingContent = {
                         Icon(
                             if (foldersOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                             contentDescription = if (foldersOpen) "Collapse" else "Expand",
                         )
                     },
-                    modifier = Modifier.clickable { foldersOpen = !foldersOpen },
+                    modifier = Modifier.clickable(onClickLabel = if (foldersOpen) "Collapse" else "Expand", role = Role.Button) { foldersOpen = !foldersOpen },
                 )
             }
             if (foldersOpen) {
@@ -215,7 +217,7 @@ fun SettingsScreen() {
                     ListItem(
                         headlineContent = { Text("Show hidden people") },
                         supportingContent = { Text(if (hiddenPeople == 1) "1 person hidden" else "$hiddenPeople people hidden") },
-                        modifier = Modifier.clickable { scope.launch { container.people.unhideAll() } },
+                        modifier = Modifier.clickable(role = Role.Button) { scope.launch { container.people.unhideAll() } },
                     )
                 }
             }
@@ -223,7 +225,7 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("Reset face groups") },
                     supportingContent = { Text("Forget names and groups, then regroup faces from scratch") },
-                    modifier = Modifier.clickable { confirmReset = true },
+                    modifier = Modifier.clickable(role = Role.Button) { confirmReset = true },
                 )
             }
 
@@ -278,7 +280,7 @@ fun SettingsScreen() {
                 ListItem(
                     headlineContent = { Text("Open-source licenses") },
                     supportingContent = { Text("The libraries Gallery is built with") },
-                    modifier = Modifier.clickable { licensesDialog = true },
+                    modifier = Modifier.clickable(role = Role.Button) { licensesDialog = true },
                 )
             }
         }

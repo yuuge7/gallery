@@ -16,6 +16,7 @@ import dev.yuuge7.gallery.AppContainer
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.data.Memory
+import dev.yuuge7.gallery.ui.common.MAX_SAVED_SELECTION
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -199,8 +200,8 @@ class AppState {
 
     companion object {
         /**
-         * Keeps the tab, the screens opened on top of it, the search text and the photo an open
-         * viewer shows when Android ends the process in the background, so coming back doesn't start
+         * Keeps the tab, the screens opened on top of it, the search text, the Photos selection and
+         * the photo an open viewer shows when Android ends the process in the background, so coming back doesn't start
          * over on Photos. An open editor is kept with its unsaved edits. The memory reel is not:
          * it plays a live list.
          */
@@ -212,7 +213,8 @@ class AppState {
                 val editor = state.editing?.takeIf { it.id > 0 }?.let { RestoredEditor(it.id, false, state.editorDraft) }
                     ?: state.editingVideo?.takeIf { it.id > 0 }?.let { RestoredEditor(it.id, true, state.editorDraft) }
                     ?: state.editorToRestore
-                listOf(state.tab.name, state.searchQuery, viewer?.encode().orEmpty(), editor?.encode().orEmpty()) +
+                val selection = state.photosSelection.takeIf { it.size <= MAX_SAVED_SELECTION }.orEmpty().joinToString(",")
+                listOf(state.tab.name, state.searchQuery, viewer?.encode().orEmpty(), editor?.encode().orEmpty(), selection) +
                     state.stack.map(RouteCodec::encode)
             },
             restore = { saved ->
@@ -221,7 +223,8 @@ class AppState {
                     searchQuery = saved[1] as String
                     viewerToRestore = RestoredViewer.decode(saved.getOrNull(2) as? String)
                     editorToRestore = RestoredEditor.decode(saved.getOrNull(3) as? String)
-                    saved.drop(4).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
+                    photosSelection = (saved.getOrNull(4) as? String).orEmpty().split(',').mapNotNullTo(HashSet()) { it.toLongOrNull() }
+                    saved.drop(5).mapNotNullTo(stack) { RouteCodec.decode(it as String) }
                 }
             },
         )

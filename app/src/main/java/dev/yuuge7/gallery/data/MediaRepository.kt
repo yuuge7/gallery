@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.map
@@ -41,6 +42,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
 
 class MediaRepository(private val context: Context, scope: CoroutineScope) {
@@ -127,6 +129,16 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     fun refresh() {
         refreshSignal.tryEmit(Unit)
+    }
+
+    /**
+     * The library, for a worker. A failed MediaStore query emits nothing, so waiting on [media] alone
+     * could hold a worker forever: this asks for another read and gives up (null) after [timeoutMs].
+     */
+    suspend fun current(timeoutMs: Long = WORKER_WAIT_MS): List<MediaItem>? {
+        media.value?.let { return it }
+        refresh()
+        return withTimeoutOrNull(timeoutMs) { media.filterNotNull().first() }
     }
 
     fun observe(source: MediaSource): Flow<List<MediaItem>?> = when (source) {
@@ -353,30 +365,53 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         return copy.takeIf { deleted }
     }
 
+    /** How an interrupted copy ended: see [settleInterruptedCopy]. */
+    enum class Settled { NotCopied, Copied, Moved, Unknown }
+
     /**
      * Settles a copy that was started (its row [copy] made) but whose end was never written down,
      * because the app was killed in between. A published copy is complete: it counts as done, and for
-     * a [move] the [original] (null when already gone) is removed now, or the copy is when that fails.
-     * A copy still pending is a partial file and is removed. Returns whether the item was copied/moved.
+     * a [move] the original ([originalId], [original] when the library lists it) is removed now, or the
+     * copy is when that fails. A copy still pending is a partial file and is removed ([Settled.NotCopied]).
+     * An original that still exists but isn't listed (trashed meanwhile) is left alone: the item counts
+     * as copied, not moved. [Settled.Unknown] when MediaStore couldn't be asked: try again later.
      */
-    suspend fun settleInterruptedCopy(copy: Uri, original: MediaItem?, move: Boolean): Boolean = withContext(Dispatchers.IO) {
+    suspend fun settleInterruptedCopy(copy: Uri, originalId: Long, original: MediaItem?, move: Boolean): Settled = withContext(Dispatchers.IO) {
         val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE) }
         val pending = runCatching {
             resolver.query(copy, arrayOf(MediaColumns.IS_PENDING), args, null)?.use { c ->
-                if (c.moveToFirst()) c.getInt(0) == 1 else null
+                // No row: the partial copy is already gone.
+                if (c.moveToFirst()) c.getInt(0) == 1 else true
             }
         }.onFailure { Log.w(TAG, "Couldn't check interrupted copy $copy", it) }.getOrNull()
-            ?: return@withContext false
+            ?: return@withContext Settled.Unknown
         if (pending) {
             runCatching { resolver.delete(copy, null, null) }
-            return@withContext false
+            return@withContext Settled.NotCopied
         }
-        if (!move || original == null) return@withContext true
+        if (!move) return@withContext Settled.Copied
+        if (original == null) {
+            val stillThere = originalExists(originalId) ?: return@withContext Settled.Unknown
+            return@withContext if (stillThere) Settled.Copied else Settled.Moved
+        }
         val deleted = runCatching { resolver.delete(original.uri, null, null) > 0 }
             .onFailure { Log.w(TAG, "Removing original after interrupted move failed for ${original.id}", it) }
             .getOrDefault(false)
         if (!deleted) runCatching { resolver.delete(copy, null, null) }
-        deleted
+        if (deleted) Settled.Moved else Settled.NotCopied
+    }
+
+    /** Whether MediaStore still has row [id], trashed or pending included; null when it can't be asked. */
+    private fun originalExists(id: Long): Boolean? {
+        val args = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaColumns._ID} = ?")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(id.toString()))
+        }
+        return runCatching { resolver.query(FILES_URI, arrayOf(MediaColumns._ID), args, null)?.use { it.count > 0 } }
+            .onFailure { Log.w(TAG, "Couldn't look up original $id", it) }
+            .getOrNull()
     }
 
     /**
@@ -586,6 +621,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
         private const val TAG = "MediaRepository"
         private const val DEBOUNCE_MS = 200L
         private const val BURST_MS = 1_500L
+        private const val WORKER_WAIT_MS = 60_000L
         private val FILES_URI: Uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
 
         private val PROJECTION = arrayOf(

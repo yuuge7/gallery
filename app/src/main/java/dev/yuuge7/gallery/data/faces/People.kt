@@ -114,12 +114,11 @@ class People(
         onChanged()
     }
 
-    /** Moves everyone in [from] into [into]; a name on either side survives. */
+    /** Moves everyone in [from] into [into]. [into] keeps its name; without one it takes [from]'s. */
     suspend fun merge(from: Long, into: Long) = lock.withLock {
         if (from != into) {
             val names = dao.people().associate { it.id to it.name }
-            dao.merge(from, into)
-            if (names[into] == null && names[from] != null) dao.rename(into, names[from])
+            dao.merge(from, into, name = names[from].takeIf { names[into] == null })
             recompute(into)
             onMerged(from, into)
             onChanged()

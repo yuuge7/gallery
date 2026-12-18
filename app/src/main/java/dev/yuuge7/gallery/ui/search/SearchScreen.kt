@@ -71,6 +71,7 @@ import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.BarLabel
 import dev.yuuge7.gallery.ui.common.PruneSelection
+import dev.yuuge7.gallery.ui.common.rememberSelection
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -99,7 +100,7 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     val indexed by container.searchIndex.indexedCount.collectAsStateWithLifecycle()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val query = appState.searchQuery
-    var selection by remember { mutableStateOf(emptySet<Long>()) }
+    var selection by rememberSelection()
     val gridState = rememberLazyGridState()
     // Month names follow the app's language; rebuilt when it changes (handled without recreating).
     val locale = LocalConfiguration.current.locales[0]
@@ -108,11 +109,14 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
     // Results also feed the viewer, so it can page through them.
     val results = remember { MutableStateFlow<List<MediaItem>?>(null) }
     val resultList by results.collectAsStateWithLifecycle()
+    // The query [results] belong to: another query's results must not stay on screen meanwhile.
+    var resultsFor by remember { mutableStateOf<String?>(null) }
     // No results ("No matches", or the query cleared) must not leave a selection behind.
     PruneSelection(if (query.isBlank()) emptyList() else resultList, selection) { selection = it }
     LaunchedEffect(query, items, labels, names, extra, matcher) {
         if (query.isBlank()) {
             results.value = null
+            resultsFor = null
             return@LaunchedEffect
         }
         // Library not read yet: show it is working, not "No results" (this runs again once it is).
@@ -120,6 +124,8 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
             results.value = null
             return@LaunchedEffect
         }
+        // A new query (not the library changing under the same one): working on it, not the old matches.
+        if (resultsFor != query) results.value = null
         delay(150)
         results.value = withContext(Dispatchers.Default) {
             // People's names, places and words in photos count as labels of the photos they are in.
@@ -128,12 +134,14 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
             }
             matcher.search(all, query, terms)
         }
+        resultsFor = query
     }
 
     val workInfos by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(LabelIndexWorker.WORK_NAME) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val running = workInfos.firstOrNull { it.state == WorkInfo.State.RUNNING }
-    val stillReading = running != null || rememberInfoProgress() != null
+    // Waiting to start (battery low, another pass queued) counts too: more may still turn up.
+    val stillReading = workInfos.any { !it.state.isFinished } || rememberInfoProgress() != null
     val done = running?.progress?.getInt(LabelIndexWorker.KEY_DONE, 0) ?: 0
     val total = running?.progress?.getInt(LabelIndexWorker.KEY_TOTAL, 0) ?: 0
 

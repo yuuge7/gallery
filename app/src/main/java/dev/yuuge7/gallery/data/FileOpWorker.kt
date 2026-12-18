@@ -63,7 +63,9 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             ok = earlier.count { it.ok }
             var newId = earlier.firstNotNullOfOrNull { it.newId }
             val container = (applicationContext as GalleryApp).container
-            val byId = container.media.media.filterNotNull().first().associateBy { it.id }
+            // MediaStore not readable right now: try again later, with the lists of what is done kept.
+            val library = container.media.current() ?: return Result.retry().also { keepFiles = true }
+            val byId = library.associateBy { it.id }
             total = ids.size
             var done = finished.size
             var lastReport = 0L
@@ -98,8 +100,13 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             // a partial one was removed and the item is copied again below.
             for ((id, copy) in DoneLog.interrupted(log)) {
                 val uri = copy.toUri()
-                if (container.media.settleInterruptedCopy(uri, byId[id], move)) {
-                    withContext(Dispatchers.IO) { record(id, true, if (move) runCatching { ContentUris.parseId(uri) }.getOrNull() else null) }
+                when (container.media.settleInterruptedCopy(uri, id, byId[id], move)) {
+                    MediaRepository.Settled.Moved ->
+                        withContext(Dispatchers.IO) { record(id, true, runCatching { ContentUris.parseId(uri) }.getOrNull()) }
+                    MediaRepository.Settled.Copied -> withContext(Dispatchers.IO) { record(id, true, null) }
+                    MediaRepository.Settled.NotCopied -> Unit
+                    // Copying it again could leave two copies: wait until MediaStore answers.
+                    MediaRepository.Settled.Unknown -> return Result.retry().also { keepFiles = true }
                 }
             }
 

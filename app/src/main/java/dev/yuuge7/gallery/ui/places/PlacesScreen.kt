@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -136,7 +137,7 @@ private fun PlaceCard(place: PlaceGroup, onOpen: () -> Unit) {
     Column(
         Modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
     ) {
         Thumbnail(
             place.cover,
@@ -166,13 +167,17 @@ private fun PlaceCard(place: PlaceGroup, onOpen: () -> Unit) {
     }
 }
 
-/** Progress (0..1) of the running [MediaInfoWorker] pass, or null when it isn't running. */
+/**
+ * Progress (0..1) of the [MediaInfoWorker] pass, 0 while one waits to start (battery low), or null
+ * when none is due: only then is an empty Places or Duplicates page the final answer.
+ */
 @Composable
 fun rememberInfoProgress(): Float? {
     val context = LocalContext.current
     val infos by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(MediaInfoWorker.WORK_NAME) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING } ?: return null
+    val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+        ?: return if (infos.any { !it.state.isFinished }) 0f else null
     val done = running.progress.getInt(MediaInfoWorker.KEY_DONE, 0)
     val total = running.progress.getInt(MediaInfoWorker.KEY_TOTAL, 0)
     return if (total > 0) done.toFloat() / total else 0f

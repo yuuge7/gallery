@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ import dev.yuuge7.gallery.data.library.UserAlbum
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
+import dev.yuuge7.gallery.ui.common.nameLength
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import kotlinx.coroutines.launch
 
@@ -47,7 +49,7 @@ import kotlinx.coroutines.launch
 const val MAX_ALBUM_NAME = 80
 
 fun albumNameError(name: String, taken: Collection<String> = emptyList()): String? = when {
-    name.trim().length > MAX_ALBUM_NAME -> "Use at most $MAX_ALBUM_NAME characters"
+    name.nameLength() > MAX_ALBUM_NAME -> "Use at most $MAX_ALBUM_NAME characters"
     // Two albums with one name look the same everywhere they are listed.
     taken.any { it.trim().equals(name.trim(), ignoreCase = true) } -> "You already have an album with this name"
     else -> null
@@ -80,8 +82,14 @@ fun AlbumPickerSheet(items: List<MediaItem>, onDismiss: () -> Unit, onDone: () -
                     PickerRow(album.name, if (album.items.size == 1) "1 item" else "${album.items.size} items", album.cover) {
                         onDismiss()
                         container.appScope.launch {
-                            container.library.addTo(album.id, items)
-                            actions.message("Added $count to ${album.name}")
+                            val added = container.library.addTo(album.id, items)
+                            actions.message(
+                                when (added) {
+                                    0 -> if (items.size == 1) "Already in ${album.name}" else "All already in ${album.name}"
+                                    1 -> "Added 1 item to ${album.name}"
+                                    else -> "Added $added items to ${album.name}"
+                                }
+                            )
                         }
                         onDone()
                     }
@@ -115,7 +123,7 @@ private fun PickerRow(title: String, subtitle: String?, cover: MediaItem?, icon:
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -155,7 +163,7 @@ fun UserAlbumCard(album: UserAlbum, onOpen: () -> Unit) {
     Column(
         Modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
     ) {
         AlbumCover(
             album.cover,
@@ -186,7 +194,7 @@ fun NewAlbumCard(onClick: () -> Unit) {
     Column(
         Modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
     ) {
         Box(
             Modifier

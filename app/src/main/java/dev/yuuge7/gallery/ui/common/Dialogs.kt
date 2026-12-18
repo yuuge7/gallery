@@ -152,6 +152,12 @@ fun FolderPickerSheet(
     }
 }
 
+/** Blank, or only invisible characters (zero-width space, joiners): a name that would show as nothing. */
+fun String.isBlankName(): Boolean = all { it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() }
+
+/** Length of a trimmed name as a person counts it: an emoji is one character, not two. */
+fun String.nameLength(): Int = trim().let { it.codePointCount(0, it.length) }
+
 @Composable
 fun TextInputDialog(
     title: String,
@@ -166,7 +172,7 @@ fun TextInputDialog(
     // The current name comes selected, so typing replaces it; the keyboard opens with the dialog.
     var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     val text = field.text
-    val problem = if (text.isBlank()) null else error(text)
+    val problem = if (text.isBlankName()) null else error(text)
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -187,7 +193,7 @@ fun TextInputDialog(
             LaunchedEffect(Unit) { focus.requestFocus() }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank() && problem == null) { Text(confirm) }
+            TextButton(onClick = { onConfirm(text) }, enabled = !text.isBlankName() && problem == null) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

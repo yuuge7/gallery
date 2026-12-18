@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -216,7 +217,7 @@ private fun MemoriesRow(memories: List<Memory>, onOpen: (Memory) -> Unit) {
                 Modifier
                     .size(width = 112.dp * scale, height = 168.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable { onOpen(memory) }
+                    .clickable(role = Role.Button) { onOpen(memory) }
             ) {
                 Thumbnail(memory.cover, Modifier.fillMaxSize())
                 Box(
