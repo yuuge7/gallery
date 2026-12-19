@@ -40,10 +40,13 @@
         android:theme="@style/Theme.Gallery"
         tools:targetApi="33">
 
+        <!-- singleTop: after a start from a widget, the launcher icon must come back to that screen, not
+             stack a second copy of the library on it. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|uiMode|density|fontScale|colorMode|locale|layoutDirection"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

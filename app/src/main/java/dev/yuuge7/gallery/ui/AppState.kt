@@ -38,11 +38,12 @@ enum class ViewerMode { Normal, Trash, External }
  * group, a memory) then sees deletes, favorites and renames like any other. Null until it is read.
  */
 fun liveItems(library: Flow<List<MediaItem>?>, items: List<MediaItem>): Flow<List<MediaItem>?> =
-    library.map { all ->
-        all ?: return@map null
-        val byId = all.associateBy { it.id }
-        items.mapNotNull { byId[it.id] }
-    }
+    library.map { all -> all?.let { liveItems(it, items) } }
+
+fun liveItems(library: List<MediaItem>, items: List<MediaItem>): List<MediaItem> {
+    val byId = library.associateBy { it.id }
+    return items.mapNotNull { byId[it.id] }
+}
 
 @Immutable
 class ViewerSession(

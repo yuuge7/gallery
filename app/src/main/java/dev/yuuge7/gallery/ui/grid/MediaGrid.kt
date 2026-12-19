@@ -157,6 +157,7 @@ fun MediaGrid(
     onFlashed: () -> Unit = {},
 ) {
     val locale = LocalConfiguration.current.locales[0]
+    val scrollPattern = remember(locale) { DatePatterns.best(locale).scroll }
     val built = rememberTimeline(items, grouping, locale)
     if (built == null) {
         // A big library is still being grouped by date: say so instead of showing an empty page.
@@ -427,7 +428,7 @@ fun MediaGrid(
                     is HeaderEntry -> timeline.items.getOrNull(entry.start)
                     null -> timeline.items.firstOrNull()
                 }
-                item?.let { scrollLabelFor(it, locale = locale) }
+                item?.let { scrollLabelFor(it, scrollPattern, locale = locale) }
             },
             topPadding = contentPadding.calculateTopPadding(),
             bottomPadding = contentPadding.calculateBottomPadding(),

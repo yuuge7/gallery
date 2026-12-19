@@ -1,5 +1,6 @@
 package dev.yuuge7.gallery.ui.common
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.focus.focusRequester
@@ -88,7 +89,7 @@ fun FolderPickerSheet(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { creating = true }
+                            .clickable(role = Role.Button) { creating = true }
                             .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -108,7 +109,7 @@ fun FolderPickerSheet(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { onPick(album.relativePath, move) }
+                            .clickable(role = Role.Button) { onPick(album.relativePath, move) }
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

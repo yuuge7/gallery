@@ -614,7 +614,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                 target.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 target.saveAttributes()
             }
-        }
+        }.onFailure { Log.w(TAG, "Couldn't copy camera details to $to", it) }
     }
 
     companion object {

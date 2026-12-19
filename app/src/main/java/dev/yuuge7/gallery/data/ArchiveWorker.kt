@@ -189,8 +189,22 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         notifications().notify(doneId, notification)
     }
 
+    /** The app shows a snackbar when it is on screen; otherwise the failure goes in a notification. */
+    private fun notifyFailed(message: String) {
+        if ((applicationContext as GalleryApp).onScreen || !canNotify(applicationContext)) return
+        val notification = NotificationCompat.Builder(applicationContext, ensureChannel(applicationContext))
+            .setSmallIcon(R.drawable.ic_stat_archive)
+            .setContentTitle(message)
+            .setContentText(inputData.getString(KEY_NAME))
+            .setAutoCancel(true)
+            .build()
+        @Suppress("MissingPermission") // checked by canNotify
+        notifications().notify(doneId, notification)
+    }
+
     private suspend fun fail(target: Uri, message: String): Result {
         deletePartial(target)
+        notifyFailed(message)
         return Result.failure(workDataOf(KEY_ERROR to message))
     }
 

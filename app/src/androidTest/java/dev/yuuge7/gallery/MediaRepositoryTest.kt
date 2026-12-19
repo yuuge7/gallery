@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
@@ -7,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
 import androidx.exifinterface.media.ExifInterface
@@ -18,6 +21,7 @@ import androidx.work.workDataOf
 import dev.yuuge7.gallery.data.ArchiveWorker
 import dev.yuuge7.gallery.data.FileOpWorker
 import dev.yuuge7.gallery.data.MediaItem
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -235,6 +239,36 @@ class MediaRepositoryTest {
         assertEquals(1, again.count)
         assertTrue("left in place", again.newIds.isEmpty())
         assertEquals(inDownload.displayName, read(inDownload.id)!!.displayName)
+    }
+
+    @Test
+    fun zipThatFailsWhileTheAppIsAwaySaysSoInANotification() = runBlocking {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val ids = File(context.cacheDir, "$tag-ids.txt").apply { writeText("${Long.MAX_VALUE}") }
+        val zip = File(context.cacheDir, "$tag.zip")
+        val worker = TestListenableWorkerBuilder<ArchiveWorker>(context.applicationContext)
+            .setInputData(
+                workDataOf(
+                    ArchiveWorker.KEY_TARGET to Uri.fromFile(zip).toString(),
+                    ArchiveWorker.KEY_IDS to ids.path,
+                    ArchiveWorker.KEY_NAME to zip.name,
+                )
+            )
+            .build()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun mine() = manager.activeNotifications.filter { it.notification.extras.getString(Notification.EXTRA_TEXT) == zip.name }
+        try {
+            assertFalse((context.applicationContext as GalleryApp).onScreen)
+            assertTrue(worker.doWork() is ListenableWorker.Result.Failure)
+            withTimeout(5_000) { while (mine().isEmpty()) delay(50) }
+            assertEquals("Nothing to archive", mine().single().notification.extras.getString(Notification.EXTRA_TITLE))
+        } finally {
+            mine().forEach { manager.cancel(it.id) }
+            ids.delete()
+        }
     }
 
     @Test

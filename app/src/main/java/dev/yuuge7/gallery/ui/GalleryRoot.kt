@@ -1,6 +1,8 @@
 package dev.yuuge7.gallery.ui
 
+import android.os.SystemClock
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.yuuge7.gallery.ui.common.BarLabel
 import kotlinx.coroutines.flow.first
 import dev.yuuge7.gallery.OpenRequest
@@ -40,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -119,10 +120,10 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openReque
             }
             SnackbarHost(
                 appState.snackbar,
-                // Over the editor's tool rows a bottom snackbar would hide Rotate/Flip; show it up top there.
+                // Over an editor's tools a bottom snackbar would hide Rotate/Flip or the trim bar; show it up top there.
                 // Insets ignore visibility: the viewer hides the system bars when its controls hide, and
                 // a snackbar that jumped with them would move away from under the finger tapping Undo.
-                if (appState.editing != null) {
+                if (appState.editing != null || appState.editingVideo != null) {
                     Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
@@ -150,13 +151,23 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     // Android stops showing the prompt after repeated denials; then only app settings can grant access.
     var blocked by rememberSaveable { mutableStateOf(false) }
 
+    var askedAt by remember { mutableLongStateOf(0L) }
+    var explainedBefore by remember { mutableStateOf(false) }
+    fun explained() = activity != null &&
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, mediaPermissions().first())
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         asked = true
         access = mediaAccess(context)
         PhotoWidgets.refreshIfAccessChanged(context)
-        blocked = access == MediaAccess.None && activity != null &&
-            !ActivityCompat.shouldShowRequestPermissionRationale(activity, mediaPermissions().first())
+        blocked = access == MediaAccess.None &&
+            promptBlocked(explainedBefore, explained(), SystemClock.elapsedRealtime() - askedAt)
         container.media.refresh()
+    }
+    fun requestAccess() {
+        explainedBefore = explained()
+        askedAt = SystemClock.elapsedRealtime()
+        launcher.launch(mediaPermissions())
     }
     LifecycleResumeEffect(Unit) {
         val now = mediaAccess(context)
@@ -181,7 +192,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     }
     LaunchedEffect(Unit) {
         // Not again after the user said no (restored after process death): the screen offers it.
-        if (access == MediaAccess.None && !asked) launcher.launch(mediaPermissions())
+        if (access == MediaAccess.None && !asked) requestAccess()
     }
 
     // Opened from a widget: show that photo once the library is read. Each tap is its own request
@@ -243,7 +254,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     }
 
     if (access == MediaAccess.None) {
-        PermissionScreen(askedBefore = asked, blocked = blocked, onRequest = { launcher.launch(mediaPermissions()) })
+        PermissionScreen(askedBefore = asked, blocked = blocked, onRequest = ::requestAccess)
         return
     }
 
@@ -252,6 +263,17 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     BackHandler(enabled = appState.stack.isEmpty() && appState.tab != Tab.Photos) { appState.tab = Tab.Photos }
     BackHandler(enabled = appState.stack.isEmpty() && appState.tab == Tab.Photos && appState.photosSelection.isNotEmpty()) {
         appState.photosSelection = emptySet()
+    }
+
+    // A screen opened on top replaces the one under it: scroll positions and the like are kept here
+    // until it is back, and dropped once a screen is closed.
+    val screens = rememberSaveableStateHolder()
+    val openScreens = appState.stack.map(RouteCodec::encode)
+    val keptScreens = remember { HashSet<String>() }
+    LaunchedEffect(openScreens) {
+        (keptScreens - openScreens.toSet()).forEach(screens::removeState)
+        keptScreens.clear()
+        keptScreens += openScreens
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -270,23 +292,28 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
             },
             label = "route",
         ) { route ->
-            when (route) {
-                null -> Tabs(appState, partial = access == MediaAccess.Partial) { launcher.launch(mediaPermissions()) }
-                is Route.Album -> AlbumScreen(route.source)
-                Route.Trash -> TrashScreen()
-                Route.Settings -> SettingsScreen()
-                is Route.Person -> PersonScreen(route.personId)
-                Route.Duplicates -> DuplicatesScreen()
-                Route.Places -> PlacesScreen()
+            screens.SaveableStateProvider(route?.let(RouteCodec::encode) ?: "tabs") {
+                when (route) {
+                    null -> Tabs(appState, partial = access == MediaAccess.Partial, ::requestAccess)
+                    is Route.Album -> AlbumScreen(route.source)
+                    Route.Trash -> TrashScreen()
+                    Route.Settings -> SettingsScreen()
+                    is Route.Person -> PersonScreen(route.personId)
+                    Route.Duplicates -> DuplicatesScreen()
+                    Route.Places -> PlacesScreen()
+                }
             }
         }
 
         // The reel sits under the viewer: a photo opened from it comes back to the reel on close.
         appState.story?.let { memory ->
             key(memory.key) {
+                val library by container.media.media.collectAsStateWithLifecycle()
+                val storyItems = remember(library, memory) { library?.let { liveItems(it, memory.items) } ?: memory.items }
                 Box(Modifier.fillMaxSize().hiddenFromAccessibility(editorOpen || appState.viewer != null)) {
                     StoryScreen(
                         memory,
+                        items = storyItems,
                         held = appState.viewer != null,
                         onOpen = { item ->
                             val list = container.timeline.value?.takeIf { all -> all.any { it.id == item.id } }
@@ -341,11 +368,13 @@ private fun Tabs(appState: AppState, partial: Boolean, onManageAccess: () -> Uni
             TabItem(appState, Tab.Search, "Search", Icons.Filled.Search, Icons.Outlined.Search)
         }
     }
-    when (appState.tab) {
-        Tab.Photos -> PhotosScreen(partial, onManageAccess, navBar)
-        Tab.Collections -> CollectionsScreen(navBar)
-        Tab.People -> PeopleScreen(partial, navBar)
-        Tab.Search -> SearchScreen(navBar)
+    rememberSaveableStateHolder().SaveableStateProvider(appState.tab.name) {
+        when (appState.tab) {
+            Tab.Photos -> PhotosScreen(partial, onManageAccess, navBar)
+            Tab.Collections -> CollectionsScreen(navBar)
+            Tab.People -> PeopleScreen(partial, navBar)
+            Tab.Search -> SearchScreen(navBar)
+        }
     }
 }
 

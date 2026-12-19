@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
@@ -74,6 +76,14 @@ fun mediaPermissions(): Array<String> = when {
     )
 }
 
+/**
+ * Whether Android no longer shows the access prompt, so only app settings can help. It then answers a
+ * request at once, or stops offering the explanation it offered before. No explanation on its own
+ * proves nothing: that is also the state after the first prompt is dismissed without an answer.
+ */
+internal fun promptBlocked(explainedBefore: Boolean, explainedNow: Boolean, answeredInMs: Long): Boolean =
+    !explainedNow && (explainedBefore || answeredInMs < 500)
+
 @Composable
 fun PermissionScreen(askedBefore: Boolean, blocked: Boolean, onRequest: () -> Unit) {
     val context = LocalContext.current
@@ -85,6 +95,7 @@ fun PermissionScreen(askedBefore: Boolean, blocked: Boolean, onRequest: () -> Un
             Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,

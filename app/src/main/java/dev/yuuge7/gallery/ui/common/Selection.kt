@@ -47,7 +47,7 @@ import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.albums.AlbumPickerSheet
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import kotlinx.coroutines.launch
+import dev.yuuge7.gallery.ui.albums.changeAlbums
 
 @Composable
 fun SelectionTopBar(count: Int, onClear: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
@@ -111,7 +111,7 @@ fun LibrarySelectionBar(selected: List<MediaItem>, userAlbumId: Long? = null, on
             if (userAlbumId != null) {
                 BarAction(Icons.Outlined.RemoveCircleOutline, "Remove") {
                     val n = selected.size
-                    container.appScope.launch {
+                    container.changeAlbums(actions) {
                         container.library.removeFrom(userAlbumId, selected)
                         actions.message(if (n == 1) "Removed from album" else "$n items removed from album")
                     }
@@ -149,11 +149,6 @@ fun LibrarySelectionBar(selected: List<MediaItem>, userAlbumId: Long? = null, on
 }
 
 /**
- * Drops selected ids that are no longer in [items] (deleted, moved or filtered away elsewhere).
- * MediaGrid does this too, but it isn't shown while the list is empty, and then "3 selected" would
- * stay up over the empty screen with actions for nothing. Null [items] (still loading) keeps it.
- */
-/**
  * A selection of media ids kept, like the screen it is on, when Android ends the process in the
  * background. One bigger than [MAX_SAVED_SELECTION] is dropped then: saved state has a size limit.
  */
@@ -168,6 +163,11 @@ private val SelectionSaver: Saver<MutableState<Set<Long>>, LongArray> = Saver(
     restore = { mutableStateOf(it.toSet()) },
 )
 
+/**
+ * Drops selected ids that are no longer in [items] (deleted, moved or filtered away elsewhere).
+ * MediaGrid does this too, but it isn't shown while the list is empty, and then "3 selected" would
+ * stay up over the empty screen with actions for nothing. Null [items] (still loading) keeps it.
+ */
 @Composable
 fun PruneSelection(items: List<MediaItem>?, selection: Set<Long>, onChange: (Set<Long>) -> Unit) {
     val current by rememberUpdatedState(selection)

@@ -1,6 +1,5 @@
 package dev.yuuge7.gallery.data
 
-import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -214,11 +213,7 @@ class FileOpWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         NotificationManagerCompat.from(applicationContext).notify(doneId, notification)
     }
 
-    private fun appVisible(): Boolean {
-        val info = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(info)
-        return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
-    }
+    private fun appVisible(): Boolean = (applicationContext as GalleryApp).onScreen
 
     private suspend fun cancelledByUser(): Boolean = withContext(NonCancellable) {
         WorkManager.getInstance(applicationContext).getWorkInfoByIdFlow(id).first()?.state == WorkInfo.State.CANCELLED

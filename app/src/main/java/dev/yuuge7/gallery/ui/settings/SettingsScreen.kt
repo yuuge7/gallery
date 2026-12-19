@@ -311,7 +311,7 @@ fun SettingsScreen() {
                     if (faces) "People are hidden and no new faces are looked for. You can also delete the faces, " +
                         "people and names found so far from this device."
                     else "Things are hidden from search and no more photos are looked at. You can also delete " +
-                        "the labels found so far from this device."
+                        "the labels and words found so far from this device."
                 )
             },
             confirmButton = {

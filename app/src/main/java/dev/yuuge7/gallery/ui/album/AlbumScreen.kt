@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui.album
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
@@ -17,6 +19,7 @@ import dev.yuuge7.gallery.data.AlbumSort
 import dev.yuuge7.gallery.data.KindFilter
 import dev.yuuge7.gallery.data.sortedFor
 import dev.yuuge7.gallery.ui.albums.albumNameError
+import dev.yuuge7.gallery.ui.albums.changeAlbums
 import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.rememberSelection
 import dev.yuuge7.gallery.ui.common.TextInputDialog
@@ -267,7 +270,7 @@ fun AlbumScreen(source: MediaSource) {
             error = { albumNameError(it, userAlbums.filter { a -> a.id != source.albumId }.map { a -> a.name }) },
             onConfirm = { name ->
                 renaming = false
-                container.appScope.launch { container.library.rename(source.albumId, name) }
+                container.changeAlbums(actions) { container.library.rename(source.albumId, name) }
             },
         )
     }
@@ -280,7 +283,7 @@ fun AlbumScreen(source: MediaSource) {
             onConfirm = {
                 deleting = false
                 appState.pop()
-                container.appScope.launch {
+                container.changeAlbums(actions) {
                     container.library.delete(source.albumId)
                     actions.message("Album deleted")
                 }
@@ -382,7 +385,7 @@ fun TrashScreen() {
     confirm?.let { toDelete ->
         ConfirmDialog(
             title = if (toDelete.size == 1) "Delete permanently?" else "Delete ${toDelete.size} items permanently?",
-            text = "These items will be deleted from your device. This can't be undone.",
+            text = (if (toDelete.size == 1) "This item" else "These items") + " will be deleted from your device. This can't be undone.",
             confirm = "Delete",
             onDismiss = { confirm = null },
             onConfirm = {
@@ -413,6 +416,7 @@ private fun EmptyMessage(text: String, modifier: Modifier) {
     Column(
         modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

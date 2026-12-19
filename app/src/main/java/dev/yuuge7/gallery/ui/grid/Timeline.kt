@@ -125,12 +125,14 @@ data class DatePatterns(
     val dayOtherYear: String = "EEE, MMM d, yyyy",
     val monthThisYear: String = "LLLL",
     val monthOtherYear: String = "LLLL yyyy",
+    val scroll: String = "MMM yyyy",
 ) {
     companion object {
         fun best(locale: Locale) = DatePatterns(
             dayThisYear = DateFormat.getBestDateTimePattern(locale, "EEEMMMd"),
             dayOtherYear = DateFormat.getBestDateTimePattern(locale, "EEEMMMdyyyy"),
             monthOtherYear = DateFormat.getBestDateTimePattern(locale, "LLLLyyyy"),
+            scroll = DateFormat.getBestDateTimePattern(locale, "MMMyyyy"),
         )
     }
 }
@@ -152,5 +154,10 @@ class HeaderLabels(private val today: LocalDate, locale: Locale, patterns: DateP
         if (date.year == today.year) monthThisYear.format(date) else monthOtherYear.format(date)
 }
 
-fun scrollLabelFor(item: MediaItem, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String =
-    DateTimeFormatter.ofPattern("MMM yyyy", locale).format(Instant.ofEpochMilli(item.dateTaken).atZone(zone))
+fun scrollLabelFor(
+    item: MediaItem,
+    pattern: String,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String =
+    DateTimeFormatter.ofPattern(pattern, locale).format(Instant.ofEpochMilli(item.dateTaken).atZone(zone))

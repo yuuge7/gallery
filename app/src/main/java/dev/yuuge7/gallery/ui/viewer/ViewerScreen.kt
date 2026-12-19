@@ -142,7 +142,9 @@ import dev.yuuge7.gallery.ui.common.FolderPickerSheet
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -296,7 +298,16 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             while (player.isPlaying) delay(250)
             // The list as it is now: items can be deleted or added while the slideshow runs.
             val next = pager.currentPage + 1
-            if (next >= currentItems.size) slideshow = false else pager.animateScrollToPage(next)
+            if (next >= currentItems.size) {
+                slideshow = false
+            } else {
+                try {
+                    pager.animateScrollToPage(next)
+                } catch (_: CancellationException) {
+                    // A swipe took over: the show goes on from the photo it lands on.
+                    ensureActive()
+                }
+            }
         }
     }
 
@@ -546,8 +557,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
+                        .background(TopBarScrim)
                         .statusBarsPadding()
+                        .padding(bottom = 24.dp)
                         .heightIn(min = 64.dp)
                 ) {
                 if (session.mode != ViewerMode.External && current.dateTaken > 0) {
@@ -653,8 +665,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+                        .background(BottomBarScrim)
                         .navigationBarsPadding()
+                        .padding(top = 32.dp)
                 ) {
                     if (current.isVideo) {
                         VideoControls(
@@ -693,6 +706,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                         player.pause()
                                         appState.editingVideo = current
                                     } else {
+                                        motionPlaying = false
                                         appState.editing = current
                                     }
                                 }
@@ -821,7 +835,8 @@ private fun PhotoPage(
                 onSuccess = { failed = false },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (zoom.scale > 1.4f) {
+            // An animated picture would start over, out of step with the one under it.
+            if (zoom.scale > 1.4f && item.mimeType != "image/gif") {
                 AsyncImage(
                     model = remember(item.uri, item.dateModified) {
                         ImageRequest.Builder(context)
@@ -939,6 +954,11 @@ private fun VideoPage(
         )
     }
 }
+
+// White text and icons must stay readable over a white photo, so the fade to clear happens beyond them.
+private val BarShade = Color.Black.copy(alpha = 0.6f)
+private val TopBarScrim = Brush.verticalGradient(0f to BarShade, 0.75f to BarShade, 1f to Color.Transparent)
+private val BottomBarScrim = Brush.verticalGradient(0f to Color.Transparent, 0.2f to BarShade, 1f to BarShade)
 
 @Composable
 private fun VideoControls(

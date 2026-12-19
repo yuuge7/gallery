@@ -1,5 +1,7 @@
 package dev.yuuge7.gallery.ui.albums
 
+import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,10 +38,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.yuuge7.gallery.AppContainer
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.library.UserAlbum
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
 import dev.yuuge7.gallery.ui.common.nameLength
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -81,7 +85,7 @@ fun AlbumPickerSheet(items: List<MediaItem>, onDismiss: () -> Unit, onDone: () -
                 items(albums, key = { it.id }) { album ->
                     PickerRow(album.name, if (album.items.size == 1) "1 item" else "${album.items.size} items", album.cover) {
                         onDismiss()
-                        container.appScope.launch {
+                        container.changeAlbums(actions) {
                             val added = container.library.addTo(album.id, items)
                             actions.message(
                                 when (added) {
@@ -108,13 +112,25 @@ fun AlbumPickerSheet(items: List<MediaItem>, onDismiss: () -> Unit, onDone: () -
             onConfirm = { name ->
                 creating = false
                 onDismiss()
-                container.appScope.launch {
+                container.changeAlbums(actions) {
                     container.library.createAlbum(name, items)
                     actions.message("Added $count to ${name.trim()}")
                 }
                 onDone()
             },
         )
+    }
+}
+
+/** Changes albums even if the screen is left meanwhile, and says so when the change can't be saved. */
+fun AppContainer.changeAlbums(actions: MediaActions, change: suspend () -> Unit) {
+    appScope.launch {
+        try {
+            change()
+        } catch (e: SQLiteException) {
+            Log.w("UserAlbums", "Album change failed", e)
+            actions.message("Couldn't save the album. Is there enough free space?")
+        }
     }
 }
 

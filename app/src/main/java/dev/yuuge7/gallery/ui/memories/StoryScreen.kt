@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -73,14 +74,15 @@ private const val SLIDE_MS = 5000
 /**
  * Full-screen memory reel: auto-advances, tap sides to skip, hold to pause, swipe down to close,
  * swipe up (or the open button) to see the photo in the viewer. The reel waits under the viewer
- * while [held] and goes on from the same photo when it closes.
+ * while [held] and goes on from the same photo when it closes. [items] are the memory's photos still in
+ * the library: one deleted in the viewer leaves the reel.
  *
  * Slide timing runs on raw frame times, not on Compose animations: those finish instantly when
  * the system animation scale is 0 (battery saver, "Remove animations", developer options), which
  * used to flash through the whole reel in a blink. A slide's clock starts once its photo is shown.
  */
 @Composable
-fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onClose: () -> Unit) {
+fun StoryScreen(memory: Memory, items: List<MediaItem>, held: Boolean, onOpen: (MediaItem) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     var index by remember { mutableIntStateOf(0) }
     // Bumped on every slide change (including restarting the current one).
@@ -88,26 +90,41 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
     var paused by remember { mutableStateOf(false) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var progress by remember { mutableFloatStateOf(0f) }
-    // Index of the last slide whose photo finished loading (or failed to).
-    var loaded by remember { mutableIntStateOf(-1) }
+    // The last slide whose photo finished loading (or failed to).
+    var loaded by remember { mutableStateOf<Long?>(null) }
     // Bottom of the title and buttons: taps there belong to the buttons, not to skipping slides.
     var headerBottom by remember { mutableFloatStateOf(0f) }
 
     BackHandler(onBack = onClose)
 
+    // The gesture handlers outlive a change of the list.
+    val latest by rememberUpdatedState(items)
+    var shownId by remember { mutableStateOf(items.firstOrNull()?.id) }
+
     fun show(i: Int) {
         when {
             i < 0 -> Unit
-            i > memory.items.lastIndex -> onClose()
+            i > latest.lastIndex -> onClose()
             else -> {
                 index = i
+                shownId = latest[i].id
                 progress = 0f
                 slide++
             }
         }
     }
 
-    val ready = loaded == index
+    LaunchedEffect(items) {
+        val at = items.indexOfFirst { it.id == shownId }
+        when {
+            items.isEmpty() -> onClose()
+            at < 0 -> show(index.coerceAtMost(items.lastIndex))
+            else -> index = at
+        }
+    }
+    val current = items.getOrNull(index) ?: items.lastOrNull() ?: return
+
+    val ready = loaded == current.id
     LaunchedEffect(slide, paused, ready, held) {
         if (paused || held || !ready) return@LaunchedEffect
         val from = progress
@@ -150,10 +167,10 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
                     onDragStart = { up = 0f },
                     onDragEnd = {
                         when {
-                            dragY > 200f -> onClose()
-                            up < -200f -> {
+                            dragY > SWIPE.toPx() -> onClose()
+                            up < -SWIPE.toPx() -> {
                                 dragY = 0f
-                                onOpen(memory.items[index])
+                                latest.getOrNull(index)?.let(onOpen)
                             }
                             else -> dragY = 0f
                         }
@@ -184,14 +201,14 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
             }
     ) {
         AnimatedContent(
-            targetState = index,
+            targetState = current,
+            contentKey = { it.id },
             transitionSpec = { fadeIn(tween(400)) togetherWith fadeOut(tween(400)) },
             label = "story",
-        ) { i ->
-            val item = memory.items[i]
+        ) { item ->
             // Slow push-in while the slide is up.
-            val zoom = remember(i) { Animatable(1f) }
-            LaunchedEffect(i) { zoom.animateTo(1.05f, tween(SLIDE_MS + 800, easing = LinearEasing)) }
+            val zoom = remember { Animatable(1f) }
+            LaunchedEffect(Unit) { zoom.animateTo(1.05f, tween(SLIDE_MS + 800, easing = LinearEasing)) }
             val model = remember(item.uri) { ImageRequest.Builder(context).data(item.uri).build() }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 // Filling a tall screen with a wide photo would keep only its middle third, so
@@ -221,8 +238,8 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
                     contentScale = if (fill) ContentScale.Crop else ContentScale.Fit,
                     // Only the slide on screen counts: a fading-out slide finishing late must not
                     // overwrite it, or the reel would wait forever.
-                    onSuccess = { if (i == index) loaded = i },
-                    onError = { if (i == index) loaded = i },
+                    onSuccess = { if (item.id == shownId) loaded = item.id },
+                    onError = { if (item.id == shownId) loaded = item.id },
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -245,7 +262,7 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                memory.items.indices.forEach { i ->
+                items.indices.forEach { i ->
                     LinearProgressIndicator(
                         progress = {
                             when {
@@ -269,16 +286,15 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(memory.title, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    val item = memory.items[index]
                     val locale = LocalConfiguration.current.locales[0]
                     Text(
                         DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "MMMdyyyy"), locale)
-                            .format(Instant.ofEpochMilli(item.dateTaken).atZone(ZoneId.systemDefault())),
+                            .format(Instant.ofEpochMilli(current.dateTaken).atZone(ZoneId.systemDefault())),
                         color = Color.White.copy(alpha = 0.8f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                IconButton(onClick = { onOpen(memory.items[index]) }) {
+                IconButton(onClick = { onOpen(current) }) {
                     Icon(Icons.Filled.OpenInFull, "Open photo", tint = Color.White)
                 }
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
@@ -286,6 +302,9 @@ fun StoryScreen(memory: Memory, held: Boolean, onOpen: (MediaItem) -> Unit, onCl
         }
     }
 }
+
+/** How far a swipe goes to close the reel or open the photo. */
+private val SWIPE = 72.dp
 
 /** A longer pause between two frames means the story was off screen. */
 private const val MAX_FRAME_GAP_NS = 250_000_000L

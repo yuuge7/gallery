@@ -39,7 +39,7 @@ object MediaDetailsReader {
             exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
                 ?.let { add("ƒ/%s".format(trim(it))) }
             exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }
-                ?.let { add(if (it >= 1) "${trim(it)}s" else "1/${(1 / it).roundToInt()}") }
+                ?.let { add(exposureTime(it)) }
             exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0).takeIf { it > 0 }
                 ?.let { add("${trim(it)}mm") }
             exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 }
@@ -74,6 +74,10 @@ object MediaDetailsReader {
         val lon = match.groupValues[2].toDoubleOrNull() ?: return null
         return lat to lon
     }
+
+    /** "1/120", or "0.8s" once a fraction of one second would be too coarse. */
+    internal fun exposureTime(seconds: Double): String =
+        if (seconds >= 0.3) "${trim(seconds)}s" else "1/${(1 / seconds).roundToInt()}"
 
     internal fun trim(v: Double): String =
         // Root locale: a comma decimal separator would survive trimEnd('.') ("5,").

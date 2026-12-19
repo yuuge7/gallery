@@ -2,6 +2,7 @@ package dev.yuuge7.gallery.ui.editor
 
 import android.content.ContentUris
 import android.graphics.Color as AndroidColor
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -71,7 +72,9 @@ import androidx.media3.ui.PlayerView
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatDuration
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
@@ -81,6 +84,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
+
+private const val EXPORT_PREFIX = "video-edit-"
 
 /** Shortest clip the editor makes. */
 private const val MIN_CLIP_MS = 500L
@@ -157,6 +162,12 @@ fun VideoEditorScreen(
             transformer?.cancel()
         }
     }
+    // An export cut short when Android ended the process leaves its file behind, as big as the video.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            context.cacheDir.listFiles { f -> f.name.startsWith(EXPORT_PREFIX) }?.forEach { it.delete() }
+        }
+    }
     // Home or screen off: the preview must not keep playing with nothing on screen to stop it.
     LifecycleResumeEffect(player) {
         onPauseOrDispose { player.pause() }
@@ -185,7 +196,7 @@ fun VideoEditorScreen(
 
     fun save() {
         player.pause()
-        val out = File(context.cacheDir, "video-edit-${System.nanoTime()}.mp4")
+        val out = File(context.cacheDir, "$EXPORT_PREFIX${System.nanoTime()}.mp4")
         progress = 0f
         saveJob = scope.launch {
             val uri = try {
@@ -239,6 +250,8 @@ fun VideoEditorScreen(
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 setShutterBackgroundColor(AndroidColor.BLACK)
                                 this.player = player
+                                // Above the surface of the viewer waiting underneath.
+                                (videoSurfaceView as? SurfaceView)?.setZOrderMediaOverlay(true)
                             }
                         },
                         onRelease = { it.player = null },
@@ -336,11 +349,15 @@ fun VideoEditorScreen(
             )
         }
         if (confirmDiscard) {
-            AlertDialog(
-                onDismissRequest = { confirmDiscard = false },
-                title = { Text("Discard changes?") },
-                confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose(null) }) { Text("Discard") } },
-                dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+            ConfirmDialog(
+                title = "Discard edits?",
+                text = "Your changes to this video won't be saved.",
+                confirm = "Discard",
+                onDismiss = { confirmDiscard = false },
+                onConfirm = {
+                    confirmDiscard = false
+                    onClose(null)
+                },
             )
         }
     }

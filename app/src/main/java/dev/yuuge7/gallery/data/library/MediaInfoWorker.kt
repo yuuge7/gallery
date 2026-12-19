@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery.data.library
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.provider.MediaStore
@@ -46,21 +47,21 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val dao = container.searchDb.libraryDao()
         val readText = suspend { container.settings.fromDisk.first().labelIndexing }
         val recognizer = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
-        val places = container.placeNames()
-        // Positions read while the place list couldn't be (or an older list): name them now.
-        if (places != null) {
-            val unnamed = dao.allInfo().filter { it.latitude != null && it.longitude != null && it.place == null }
-            val named = unnamed.mapNotNull { row -> places.nearest(row.latitude!!, row.longitude!!)?.let { row.copy(place = it) } }
-            if (named.isNotEmpty()) writeLock.withLock { dao.putInfo(withoutTextUnlessOn(named, readText())) }
-        }
-        // Photos scanned before Gallery was allowed to read locations have none: look again, once.
-        if (!Originals.locationReadable(applicationContext)) {
-            container.settings.setPositionsRead(false)
-        } else if (!container.settings.positionsRead()) {
-            if (!readMissingPositions(container.media.current() ?: return Result.retry(), dao, places)) return Result.retry()
-            container.settings.setPositionsRead(true)
-        }
         try {
+            val places = container.placeNames()
+            // Positions read while the place list couldn't be (or an older list): name them now.
+            if (places != null) {
+                val unnamed = dao.allInfo().filter { it.latitude != null && it.longitude != null && it.place == null }
+                val named = unnamed.mapNotNull { row -> places.nearest(row.latitude!!, row.longitude!!)?.let { row.copy(place = it) } }
+                if (named.isNotEmpty()) writeLock.withLock { dao.putInfo(withoutTextUnlessOn(named, readText())) }
+            }
+            // Photos scanned before Gallery was allowed to read locations have none: look again, once.
+            if (!Originals.locationReadable(applicationContext)) {
+                container.settings.setPositionsRead(false)
+            } else if (!container.settings.positionsRead()) {
+                if (!readMissingPositions(container.media.current() ?: return Result.retry(), dao, places)) return Result.retry()
+                container.settings.setPositionsRead(true)
+            }
             repeat(MAX_PASSES) {
                 val items = container.media.current() ?: return Result.retry()
                 val known = dao.infoVersions().associateBy { it.mediaId }
@@ -75,6 +76,10 @@ class MediaInfoWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 if (todo.isEmpty()) return Result.success()
                 if (!scan(todo, dao, recognizer, readText, places)) return Result.retry()
             }
+        } catch (e: SQLiteException) {
+            // Storage full or the database busy: a failure would stop the scan until the next launch.
+            Log.w(TAG, "Media info write failed", e)
+            return Result.retry()
         } finally {
             if (recognizer.isInitialized()) recognizer.value.close()
         }

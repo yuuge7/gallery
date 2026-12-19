@@ -1,7 +1,13 @@
 package dev.yuuge7.gallery.ui.collections
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import dev.yuuge7.gallery.ui.albums.changeAlbums
 import dev.yuuge7.gallery.ui.common.BarLabel
+import dev.yuuge7.gallery.ui.common.LocalMediaActions
+import dev.yuuge7.gallery.ui.grid.OnPhotoScrim
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.combinedClickable
@@ -14,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -167,6 +172,7 @@ fun CollectionsScreen(navBar: @Composable () -> Unit) {
 @Composable
 private fun NewAlbumDialog(onDismiss: () -> Unit, onCreated: (Long, String) -> Unit) {
     val container = LocalAppContainer.current
+    val actions = LocalMediaActions.current
     val albums by container.library.albums.collectAsStateWithLifecycle()
     TextInputDialog(
         title = "New album",
@@ -176,7 +182,7 @@ private fun NewAlbumDialog(onDismiss: () -> Unit, onCreated: (Long, String) -> U
         error = { albumNameError(it, albums.map { a -> a.name }) },
         onConfirm = { name ->
             onDismiss()
-            container.appScope.launch {
+            container.changeAlbums(actions) {
                 val id = container.library.createAlbum(name, emptyList())
                 withContext(Dispatchers.Main) { onCreated(id, name.trim()) }
             }
@@ -234,7 +240,10 @@ private fun AlbumCard(
                         tint = androidx.compose.ui.graphics.Color.White,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .background(OnPhotoScrim, CircleShape)
+                            .padding(4.dp)
+                            .size(20.dp),
                     )
                 }
             }

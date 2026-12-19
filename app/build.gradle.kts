@@ -148,6 +148,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
 
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
     // Video trim and mute, saved as a new file.
