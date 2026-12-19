@@ -76,6 +76,7 @@ import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.SelectionBottomBar
+import dev.yuuge7.gallery.ui.common.rememberSelection
 import dev.yuuge7.gallery.ui.common.BarAction
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.places.rememberInfoProgress
@@ -97,7 +98,7 @@ fun DuplicatesScreen() {
     val groups by container.library.duplicates.collectAsStateWithLifecycle()
     val progress = rememberInfoProgress()
     // Photos the user marked for the trash.
-    var marked by remember { mutableStateOf(emptySet<Long>()) }
+    var marked by rememberSelection()
     var confirm by remember { mutableStateOf<List<MediaItem>?>(null) }
     var menu by remember { mutableStateOf(false) }
     val dismissed by container.library.dismissedPairs.collectAsStateWithLifecycle()

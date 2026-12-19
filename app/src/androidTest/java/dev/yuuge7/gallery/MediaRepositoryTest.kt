@@ -21,6 +21,10 @@ import androidx.work.workDataOf
 import dev.yuuge7.gallery.data.ArchiveWorker
 import dev.yuuge7.gallery.data.FileOpWorker
 import dev.yuuge7.gallery.data.MediaItem
+import dev.yuuge7.gallery.data.NameDates
+import dev.yuuge7.gallery.data.decodeBitmap
+import dev.yuuge7.gallery.ui.editor.EditOps
+import dev.yuuge7.gallery.ui.editor.EditParams
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -35,6 +39,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.ZoneId
 import java.util.zip.ZipFile
 
 /**
@@ -181,6 +186,53 @@ class MediaRepositoryTest {
         val second = photo(name = "$tag-b.jpg")
         assertEquals("$tag-c.jpg", repo.rename(first, "$tag-c"))
         assertEquals("$tag-c (1).jpg", repo.rename(second, "$tag-c"))
+    }
+
+    /** A PNG or WebP with no EXIF: the library dates it by its name. */
+    private fun undated(name: String, mime: String, format: Bitmap.CompressFormat, color: Int = Color.RED): MediaItem {
+        val values = ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, name)
+            put(MediaColumns.MIME_TYPE, mime)
+            put(MediaColumns.RELATIVE_PATH, "Pictures/$tag/")
+            put(MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)!!
+        resolver.openOutputStream(uri)!!.use {
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }.compress(format, 90, it)
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+        return read(ContentUris.parseId(uri))!!
+    }
+
+    @Test
+    fun renameKeepsADateOnlyTheNameCarried() = runBlocking {
+        val name = "$tag IMG_20200102_030405"
+        val inName = NameDates.parse(name, ZoneId.systemDefault())!!
+        for ((extension, mime, format) in listOf(
+            Triple("png", "image/png", Bitmap.CompressFormat.PNG),
+            Triple("jpg", "image/jpeg", Bitmap.CompressFormat.JPEG),
+        )) {
+            val source = undated("$name.$extension", mime, format)
+            assertEquals(0L, source.dateTaken)
+            repo.rename(source.copy(dateTaken = inName), "$tag sunset")
+            withTimeout(10_000) { while (read(source.id)!!.dateTaken != inName) delay(50) }
+        }
+    }
+
+    @Test
+    fun editedSeeThroughImageIsSavedAsPng() = runBlocking {
+        @Suppress("DEPRECATION")
+        val clear = undated("$tag-clear.webp", "image/webp", Bitmap.CompressFormat.WEBP, Color.TRANSPARENT)
+        val params = EditParams(quarterTurns = 1)
+        val edited = EditOps.render(decodeBitmap(context, clear.uri, 64), params)
+        val copy = read(ContentUris.parseId(repo.saveEdited(clear, edited)!!))!!
+        assertEquals("image/png", copy.mimeType)
+        assertEquals(0, Color.alpha(decodeBitmap(context, copy.uri, 64).getPixel(0, 0)))
+
+        @Suppress("DEPRECATION")
+        val solid = undated("$tag-solid.webp", "image/webp", Bitmap.CompressFormat.WEBP)
+        val opaque = EditOps.render(decodeBitmap(context, solid.uri, 64), params)
+        assertEquals("image/jpeg", read(ContentUris.parseId(repo.saveEdited(solid, opaque)!!))!!.mimeType)
     }
 
     @Test

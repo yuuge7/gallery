@@ -58,6 +58,7 @@ import dev.yuuge7.gallery.data.Memory
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.common.PruneSelection
+import dev.yuuge7.gallery.ui.common.BarShade
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.SelectionTopBar
 import dev.yuuge7.gallery.ui.common.Thumbnail
@@ -221,28 +222,23 @@ private fun MemoriesRow(memories: List<Memory>, onOpen: (Memory) -> Unit) {
                     .clickable(role = Role.Button) { onOpen(memory) }
             ) {
                 Thumbnail(memory.cover, Modifier.fillMaxSize())
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.5f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.65f),
-                            )
-                        )
-                )
                 Text(
                     memory.title,
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(10.dp),
+                        .fillMaxWidth()
+                        .background(MemoryTitleScrim)
+                        .padding(start = 10.dp, top = 40.dp, end = 10.dp, bottom = 10.dp),
                 )
             }
         }
     }
 }
+
+/** Full strength from above the title down, so it reads on a white photo too. */
+private val MemoryTitleScrim = Brush.verticalGradient(0f to Color.Transparent, 0.5f to BarShade, 1f to BarShade)
 
 @Composable
 private fun PartialAccessBanner(onSelectMore: () -> Unit, onAllowAll: () -> Unit) {

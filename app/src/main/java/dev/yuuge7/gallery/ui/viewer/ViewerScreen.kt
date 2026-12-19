@@ -139,6 +139,9 @@ import dev.yuuge7.gallery.ui.ViewerMode
 import dev.yuuge7.gallery.ui.ViewerSession
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.FolderPickerSheet
+import dev.yuuge7.gallery.ui.common.BarShade
+import dev.yuuge7.gallery.ui.common.LightSystemBarIcons
+import dev.yuuge7.gallery.ui.common.TopBarScrim
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
 import dev.yuuge7.gallery.ui.common.MediaActions
 import dev.yuuge7.gallery.ui.common.TextInputDialog
@@ -399,18 +402,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     // ---- System bars: light icons on black, hidden with the chrome ----
     val activity = LocalActivity.current
     val window = activity?.window
+    LightSystemBarIcons()
     DisposableEffect(window) {
-        if (window == null) return@DisposableEffect onDispose {}
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        val lightStatus = controller.isAppearanceLightStatusBars
-        val lightNav = controller.isAppearanceLightNavigationBars
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-        onDispose {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            controller.isAppearanceLightStatusBars = lightStatus
-            controller.isAppearanceLightNavigationBars = lightNav
-        }
+        onDispose { window?.let { WindowCompat.getInsetsController(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } }
     }
     LaunchedEffect(chrome, window) {
         if (window == null) return@LaunchedEffect
@@ -573,7 +567,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         BarLabel(day, color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        BarLabel(time, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+                        BarLabel(time, color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Row(
@@ -950,14 +944,12 @@ private fun VideoPage(
         Box(
             Modifier
                 .fillMaxSize()
+                .semantics { contentDescription = item.displayName }
                 .viewerGestures(zoom, zoomEnabled = false, scope = scope, onTap = onTap, onVerticalDrag = onVDrag, onVerticalDragEnd = onVDragEnd)
         )
     }
 }
 
-// White text and icons must stay readable over a white photo, so the fade to clear happens beyond them.
-private val BarShade = Color.Black.copy(alpha = 0.6f)
-private val TopBarScrim = Brush.verticalGradient(0f to BarShade, 0.75f to BarShade, 1f to Color.Transparent)
 private val BottomBarScrim = Brush.verticalGradient(0f to Color.Transparent, 0.2f to BarShade, 1f to BarShade)
 
 @Composable

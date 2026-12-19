@@ -3,6 +3,7 @@ package dev.yuuge7.gallery.ui.editor
 import android.content.ContentUris
 import android.graphics.Color as AndroidColor
 import android.view.SurfaceView
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
@@ -85,6 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
 
+private const val TAG = "VideoEditorScreen"
 private const val EXPORT_PREFIX = "video-edit-"
 
 /** Shortest clip the editor makes. */
@@ -167,6 +170,12 @@ fun VideoEditorScreen(
         withContext(Dispatchers.IO) {
             context.cacheDir.listFiles { f -> f.name.startsWith(EXPORT_PREFIX) }?.forEach { it.delete() }
         }
+    }
+    val view = LocalView.current
+    val busy = playing || progress != null
+    DisposableEffect(busy) {
+        view.keepScreenOn = busy
+        onDispose { view.keepScreenOn = false }
     }
     // Home or screen off: the preview must not keep playing with nothing on screen to stop it.
     LifecycleResumeEffect(player) {
@@ -398,7 +407,8 @@ private suspend fun export(
 
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                         done = true
-                        if (cont.isActive) cont.resume("This video couldn't be converted (${exportException.errorCodeName}).")
+                        Log.w(TAG, "Export failed: ${exportException.errorCodeName}", exportException)
+                        if (cont.isActive) cont.resume("This video couldn't be converted, so no copy was saved.")
                     }
                 })
                 .build()

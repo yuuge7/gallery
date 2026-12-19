@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Button
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.Icon
@@ -56,6 +57,7 @@ import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Route
 import dev.yuuge7.gallery.ui.common.Thumbnail
 import dev.yuuge7.gallery.ui.grid.columnsFor
+import dev.yuuge7.gallery.ui.openAppSettings
 
 /** Towns photos were taken in, named from the bundled place list: no map, no network. */
 @Composable
@@ -99,7 +101,7 @@ fun PlacesScreen() {
                 Spacer(Modifier.height(12.dp))
                 Text(
                     when {
-                        !canReadLocation -> "Gallery isn't allowed to read photo locations. Allow \"Photos and videos\" with location access for Gallery in system settings."
+                        !canReadLocation -> "Gallery isn't allowed to read photo locations. Allow \"Photos and videos\" with location access for Gallery in app settings."
                         progress != null -> "Finding where your photos were taken…"
                         else -> "No photos with a location yet. Photos taken with location on in your camera app show up here, grouped by town."
                     },
@@ -107,7 +109,10 @@ fun PlacesScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                if (progress != null) {
+                if (!canReadLocation) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { openAppSettings(context) }) { Text("Open app settings") }
+                } else if (progress != null) {
                     Spacer(Modifier.height(12.dp))
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 }

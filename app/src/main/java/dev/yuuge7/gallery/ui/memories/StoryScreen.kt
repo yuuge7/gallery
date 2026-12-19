@@ -51,7 +51,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -65,6 +64,8 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.Memory
+import dev.yuuge7.gallery.ui.common.LightSystemBarIcons
+import dev.yuuge7.gallery.ui.common.TopBarScrim
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -96,6 +97,7 @@ fun StoryScreen(memory: Memory, items: List<MediaItem>, held: Boolean, onOpen: (
     var headerBottom by remember { mutableFloatStateOf(0f) }
 
     BackHandler(onBack = onClose)
+    LightSystemBarIcons()
 
     // The gesture handlers outlive a change of the list.
     val latest by rememberUpdatedState(items)
@@ -249,14 +251,11 @@ fun StoryScreen(memory: Memory, items: List<MediaItem>, held: Boolean, onOpen: (
                 )
             }
         }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.45f), 0.25f to Color.Transparent))
-        )
         Column(
             Modifier
                 .fillMaxWidth()
+                .background(TopBarScrim)
+                .padding(bottom = 40.dp)
                 .onGloballyPositioned { headerBottom = it.size.height.toFloat() }
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -290,7 +289,7 @@ fun StoryScreen(memory: Memory, items: List<MediaItem>, held: Boolean, onOpen: (
                     Text(
                         DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "MMMdyyyy"), locale)
                             .format(Instant.ofEpochMilli(current.dateTaken).atZone(ZoneId.systemDefault())),
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = Color.White.copy(alpha = 0.9f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

@@ -176,9 +176,14 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         }
     }
 
+    /** Like [notifyFailed], only while the app isn't on screen to say it in a snackbar. */
     private fun notifyDone(name: String, written: Int, total: Int) {
-        if (!canNotify(applicationContext)) return
-        val text = if (written == total) "$total items" else "$written of $total items (some couldn't be read)"
+        if ((applicationContext as GalleryApp).onScreen || !canNotify(applicationContext)) return
+        val text = when {
+            written < total -> "$written of $total items (some couldn't be read)"
+            total == 1 -> "1 item"
+            else -> "$total items"
+        }
         val notification = NotificationCompat.Builder(applicationContext, ensureChannel(applicationContext))
             .setSmallIcon(R.drawable.ic_stat_archive)
             .setContentTitle("Saved $name")

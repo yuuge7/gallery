@@ -98,6 +98,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun FaceAvatar(person: PersonRow, size: Dp, modifier: Modifier = Modifier) {
     val mediaId = person.coverMediaId
+    // A name is always written next to the face.
+    val description = if (person.name == null) "Unnamed person" else null
     Box(
         modifier
             .size(size)
@@ -111,12 +113,12 @@ fun FaceAvatar(person: PersonRow, size: Dp, modifier: Modifier = Modifier) {
             }
             AsyncImage(
                 model = FaceThumb(uri, person.left, person.top, person.right, person.bottom, person.coverVersion ?: 0),
-                contentDescription = person.name ?: "Unnamed person",
+                contentDescription = description,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Icon(Icons.Outlined.Face, person.name ?: "Unnamed person", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Outlined.Face, description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -59,7 +59,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -173,6 +172,7 @@ fun MediaGrid(
     // The column count is meant for a phone held upright; wider windows get more, same-sized cells.
     val widthDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value }
     val gridColumns = columnsFor(columns, widthDp)
+    val showDuration = widthDp / gridColumns >= MIN_DURATION_CELL_DP * LocalDensity.current.fontScale
     val appState = LocalAppState.current
     val selectionMode = selection.isNotEmpty()
     val thumbPx = THUMB_PX
@@ -407,6 +407,7 @@ fun MediaGrid(
                         MediaCell(
                             item = item,
                             thumbPx = thumbPx,
+                            showDuration = showDuration,
                             selectionMode = selectionMode,
                             selected = selected,
                             hidden = viewerId == item.id,
@@ -469,8 +470,11 @@ private fun DateHeader(
     }
 }
 
+/** Narrowest cell a video's length fits in, at the default font size. */
+private const val MIN_DURATION_CELL_DP = 60f
+
 /** Behind white marks on a photo, so they also show on a white one. */
-val OnPhotoScrim = Color.Black.copy(alpha = 0.35f)
+val OnPhotoScrim = Color.Black.copy(alpha = 0.55f)
 
 private class BoundsHolder {
     var rect: Rect? = null
@@ -480,6 +484,8 @@ private class BoundsHolder {
 fun MediaCell(
     item: MediaItem,
     thumbPx: Int,
+    /** False where the cell is too narrow for a video's length next to the play icon. */
+    showDuration: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
     hidden: Boolean,
@@ -551,16 +557,20 @@ fun MediaCell(
                 Row(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 6.dp + inset, end = 6.dp + inset),
+                        .padding(top = 4.dp + inset, end = 4.dp + inset)
+                        .background(OnPhotoScrim, CircleShape)
+                        .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        formatDuration(item.durationMs),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium.copy(shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 4f)),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Filled.PlayCircle, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    if (showDuration) {
+                        Text(
+                            formatDuration(item.durationMs),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(start = 4.dp, end = 2.dp),
+                        )
+                    }
+                    Icon(Icons.Filled.PlayCircle, "Video", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
             if (item.isFavorite && !selectionMode) {

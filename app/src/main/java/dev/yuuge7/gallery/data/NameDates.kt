@@ -79,6 +79,10 @@ object NameDates {
             ?: fileTimeMs
     }
 
+    /** Whether [taken] is the date in [oldName] and [newName] no longer says it. */
+    fun lostByRename(oldName: String, newName: String, taken: Long, zone: ZoneId): Boolean =
+        parse(oldName, zone) == taken && parse(newName, zone) != taken
+
     private const val DAY_MS = 24 * 60 * 60 * 1000L
     private const val EARLIEST_MS = 788_918_400_000L // 1995-01-01
 }

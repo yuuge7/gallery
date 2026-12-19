@@ -509,14 +509,17 @@ class MediaActions internal constructor(
         if (items == null) {
             // The app was closed while the save dialog was open: what was selected is gone, but
             // the dialog already created an empty file. Remove it rather than leave a 0-byte zip.
-            scope.launch(Dispatchers.IO) {
-                runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
-            }
+            deleteEmptyZip(target)
             message("Zip cancelled: select the photos again")
             return
         }
         val name = displayName(target) ?: ArchiveWorker.suggestedName(items)
-        val id = ArchiveWorker.enqueue(context, target, name, items)
+        val id = runCatching { ArchiveWorker.enqueue(context, target, name, items) }.getOrElse {
+            Log.w(TAG, "Couldn't start the zip", it)
+            deleteEmptyZip(target)
+            message("Couldn't create the zip file. Your storage may be full.")
+            return
+        }
         onDone?.invoke()
         scope.launch {
             val info = WorkManager.getInstance(context).getWorkInfoByIdFlow(id)
@@ -537,6 +540,12 @@ class MediaActions internal constructor(
                 )
                 else -> snackbar.showSnackbar("Zip cancelled")
             }
+        }
+    }
+
+    private fun deleteEmptyZip(target: Uri) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
         }
     }
 

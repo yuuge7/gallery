@@ -320,10 +320,14 @@ object PhotoWidgets {
         source.recycle()
         if (hasCaption(shape)) {
             // Darken the bottom so the caption reads on any photo; drawn here, inside the frame,
-            // so it never shows past the photo's corners.
+            // so it never shows past the photo's corners. Full strength from above the caption
+            // (its two lines and the space under them) down, or it wouldn't read on a white photo.
+            val dp = density * scale
+            val captionTop = h - (12 + 40 * context.resources.configuration.fontScale) * dp
+            val fadeTop = captionTop - 24 * dp
             paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-            paint.shader = LinearGradient(0f, h * 0.5f, 0f, h.toFloat(), 0x00000000, 0x99000000.toInt(), Shader.TileMode.CLAMP)
-            canvas.drawRect(0f, h * 0.5f, w.toFloat(), h.toFloat(), paint)
+            paint.shader = LinearGradient(0f, fadeTop, 0f, captionTop, 0x00000000, 0x99000000.toInt(), Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, fadeTop, w.toFloat(), h.toFloat(), paint)
         }
         return out
     }

@@ -189,6 +189,8 @@ object EditOps {
         val canvas = Canvas(out)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(colorMatrix(p)) }
         canvas.drawBitmap(geometry, 0f, 0f, paint)
+        // A new bitmap counts as see-through: say when it isn't, saveEdited picks the format by it.
+        out.setHasAlpha(geometry.hasAlpha())
         geometry.recycle()
         val v = p.value(Adjust.Vignette)
         if (v != 0f) drawVignette(canvas, out.width.toFloat(), out.height.toFloat(), v)

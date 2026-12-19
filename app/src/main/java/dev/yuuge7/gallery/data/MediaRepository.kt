@@ -417,6 +417,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
     /**
      * Renames [item], keeping its extension. Returns the name it got, which MediaStore makes
      * "name (1).jpg" when the folder already has that name; null when the rename failed.
+     * A date only the old name carried is written into the file, or the photo would jump to another day.
      */
     suspend fun rename(item: MediaItem, newBaseName: String): String? = withContext(Dispatchers.IO) {
         val name = if (item.extension.isEmpty()) newBaseName else "$newBaseName.${item.extension}"
@@ -425,12 +426,22 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             .onFailure { Log.w(TAG, "Rename failed for ${item.id}", it) }
             .getOrDefault(false)
         if (!ok) return@withContext null
+        if (NameDates.lostByRename(item.displayName, name, item.dateTaken, ZoneId.systemDefault()) && !hasStoredDate(item)) {
+            if (!stampCaptureTime(item.uri, item.mimeType, item.dateTaken)) keepFileTime(item.uri, item.dateTaken)
+        }
         runCatching {
             resolver.query(item.uri, arrayOf(MediaColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             }
         }.getOrNull() ?: name
     }
+
+    /** Whether MediaStore has [item]'s date itself (videos without one get their file's modified time there). */
+    private fun hasStoredDate(item: MediaItem): Boolean = runCatching {
+        resolver.query(item.uri, arrayOf(MediaColumns.DATE_TAKEN), null, null, null)!!.use {
+            it.moveToFirst() && it.getLong(0) == item.dateTaken
+        }
+    }.getOrDefault(false)
 
     /**
      * Copies need no grant: the app owns the new rows. [onItem] is called after each item, copied or
@@ -492,12 +503,13 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
 
     /**
      * Saves an edited bitmap next to the original, keeping its capture time and camera EXIF.
-     * A PNG stays a PNG (its transparency would turn black in a JPEG); everything else becomes JPEG.
+     * A PNG stays a PNG and any other see-through image (WebP, GIF) becomes one, since transparency
+     * would turn black in a JPEG; everything else becomes JPEG.
      */
     suspend fun saveEdited(original: MediaItem, bitmap: Bitmap): Uri? = withContext(Dispatchers.IO) {
         // Next to the original when MediaStore allows a photo there (not e.g. the storage root or Music/).
         val folder = original.relativePath.takeIf { MediaFolders.accepts(it, isVideo = false) } ?: "Pictures/"
-        val png = original.mimeType == "image/png"
+        val png = original.mimeType == "image/png" || (original.mimeType != "image/jpeg" && bitmap.hasAlpha())
         val mime = if (png) "image/png" else "image/jpeg"
         val values = ContentValues().apply {
             put(MediaColumns.DISPLAY_NAME, "${FileNames.editedBaseName(original.baseName)}.${if (png) "png" else "jpg"}")
@@ -559,7 +571,15 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
      * out undated. [CaptureExif.plan] decides what to write first so the capture time survives.
      */
     private fun publish(target: Uri, mimeType: String, dateTaken: Long) {
-        val stamped = mimeType in EXIF_WRITABLE &&
+        if (!stampCaptureTime(target, mimeType, dateTaken)) keepFileTime(target, dateTaken)
+        // Callers treat a throw as failure and remove the row; one left pending would be hidden for good.
+        val published = resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+        check(published > 0) { "Publishing $target failed" }
+    }
+
+    /** Makes the file's EXIF carry [dateTaken] (see [CaptureExif.plan]). False when its format can't. */
+    private fun stampCaptureTime(target: Uri, mimeType: String, dateTaken: Long): Boolean =
+        mimeType in EXIF_WRITABLE &&
             runCatching {
                 resolver.openFileDescriptor(target, "rw")!!.use { pfd ->
                     val exif = ExifInterface(pfd.fileDescriptor)
@@ -576,11 +596,6 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
                     }
                 }
             }.onFailure { Log.w(TAG, "Couldn't keep capture time on $target", it) }.isSuccess
-        if (!stamped) keepFileTime(target, dateTaken)
-        // Callers treat a throw as failure and remove the row; one left pending would be hidden for good.
-        val published = resolver.update(target, ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
-        check(published > 0) { "Publishing $target failed" }
-    }
 
     /**
      * Videos, GIFs and the like have no EXIF to stamp. When the file doesn't say itself when it was
