@@ -64,11 +64,11 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             val written = write(target, items, name)
             // Every item unreadable: an empty zip is no success.
             if (written == 0) {
-                deletePartial(target)
                 return fail(target, if (items.size == 1) "Couldn't read this item" else "Couldn't read any of these items")
             }
-            notifyDone(name, written, items.size)
-            return Result.success(workDataOf(KEY_WRITTEN to written, KEY_COUNT to items.size))
+            // Counted against what was chosen: items gone from the library meanwhile are missing too.
+            notifyDone(name, written, ids.size)
+            return Result.success(workDataOf(KEY_WRITTEN to written, KEY_COUNT to ids.size))
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Cancelled by the user: remove the half-written zip. Stopped by the system (time
             // limit, low memory): WorkManager runs it again, which rewrites the same file, so

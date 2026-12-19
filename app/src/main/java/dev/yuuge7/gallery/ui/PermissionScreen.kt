@@ -78,11 +78,12 @@ fun mediaPermissions(): Array<String> = when {
 
 /**
  * Whether Android no longer shows the access prompt, so only app settings can help. It then answers a
- * request at once, or stops offering the explanation it offered before. No explanation on its own
- * proves nothing: that is also the state after the first prompt is dismissed without an answer.
+ * request at once (on a slow phone that still takes over half a second), or stops offering the
+ * explanation it offered before. No explanation on its own proves nothing: that is also the state
+ * after the first prompt is dismissed without an answer.
  */
 internal fun promptBlocked(explainedBefore: Boolean, explainedNow: Boolean, answeredInMs: Long): Boolean =
-    !explainedNow && (explainedBefore || answeredInMs < 500)
+    !explainedNow && (explainedBefore || answeredInMs < 1_000)
 
 @Composable
 fun PermissionScreen(askedBefore: Boolean, blocked: Boolean, onRequest: () -> Unit) {

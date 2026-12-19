@@ -555,7 +555,9 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             ?: return@withContext null
         try {
             resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-            publish(target, "video/mp4", original.dateTaken)
+            // The editor wrote the recording date into the file. Its modified time must stay different:
+            // a video whose two dates are equal counts as undated (see NameDates.captureTime).
+            publish(target, "video/mp4", dateTaken = 0)
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited video failed", e)

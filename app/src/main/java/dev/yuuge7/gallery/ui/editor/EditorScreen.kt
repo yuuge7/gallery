@@ -401,7 +401,7 @@ private fun CropTools(
             AspectOption("3:4", 3f / 4),
             AspectOption("16:9", 16f / 9),
             AspectOption("9:16", 9f / 16),
-        )
+        ).distinctBy { it.ratio } // a 4:3 photo: "Original" and "4:3" are the same choice
     }
     Column(Modifier.fillMaxWidth()) {
         LazyRow(

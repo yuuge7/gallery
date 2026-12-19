@@ -62,11 +62,13 @@ import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.Mp4TimestampData
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.InAppMp4Muxer
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -151,6 +153,8 @@ fun VideoEditorScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && player.duration > 0) duration = player.duration
+                // The range reaches the end of the video: loop there too.
+                if (playbackState == Player.STATE_ENDED && duration > 0) player.seekTo((start * duration).toLong())
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -183,6 +187,8 @@ fun VideoEditorScreen(
     }
     val startMs = (start * duration).toLong()
     val endMs = (end * duration).toLong()
+    // A video shorter than MIN_CLIP_MS can still lose its sound.
+    val minClipMs = minOf(MIN_CLIP_MS, duration)
     val changed = start > 0.001f || end < 0.999f || mute
 
     // Preview loops inside the chosen range.
@@ -246,7 +252,7 @@ fun VideoEditorScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { close() }) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
                     Text("Edit video", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Button(onClick = { save() }, enabled = changed && progress == null && endMs - startMs >= MIN_CLIP_MS) {
+                    Button(onClick = { save() }, enabled = changed && progress == null && duration > 0 && endMs - startMs >= minClipMs) {
                         Text("Save copy")
                     }
                     Spacer(Modifier.width(8.dp))
@@ -298,7 +304,7 @@ fun VideoEditorScreen(
                     RangeSlider(
                         value = start..end,
                         onValueChange = { r ->
-                            val minFraction = if (duration > 0) MIN_CLIP_MS.toFloat() / duration else 0f
+                            val minFraction = if (duration > 0) minClipMs.toFloat() / duration else 0f
                             if (r.endInclusive - r.start >= minFraction) {
                                 if (r.start != start) player.seekTo((r.start * duration).toLong())
                                 else if (r.endInclusive != end) player.seekTo((r.endInclusive * duration).toLong())
@@ -373,8 +379,9 @@ fun VideoEditorScreen(
 }
 
 /**
- * Exports [item] trimmed to [startMs]..[endMs], without sound when [mute], into [out]. Returns null
- * on success, else a message. Must run on the main thread (Transformer's own looper).
+ * Exports [item] trimmed to [startMs]..[endMs], without sound when [mute], into [out], which says it
+ * was recorded when [item] was. Returns null on success, else a message. Must run on the main thread
+ * (Transformer's own looper).
  */
 @OptIn(UnstableApi::class)
 private suspend fun export(
@@ -399,6 +406,15 @@ private suspend fun export(
     return try {
         suspendCancellableCoroutine { cont ->
             val transformer = Transformer.Builder(context)
+                .setMuxerFactory(
+                    InAppMp4Muxer.Factory { metadata ->
+                        if (item.dateTaken > 0) {
+                            metadata.removeAll { it is Mp4TimestampData }
+                            val taken = Mp4TimestampData.unixTimeToMp4TimeSeconds(item.dateTaken)
+                            metadata.add(Mp4TimestampData(taken, taken))
+                        }
+                    }
+                )
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         done = true

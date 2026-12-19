@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -70,6 +73,7 @@ import dev.yuuge7.gallery.data.MediaItem
 import dev.yuuge7.gallery.data.formatSize
 import dev.yuuge7.gallery.data.library.DuplicateGroup
 import dev.yuuge7.gallery.ui.LocalAppContainer
+import dev.yuuge7.gallery.ui.common.BarLabel
 import dev.yuuge7.gallery.ui.grid.OnPhotoScrim
 import dev.yuuge7.gallery.ui.liveItems
 import dev.yuuge7.gallery.ui.LocalAppState
@@ -121,7 +125,7 @@ fun DuplicatesScreen() {
                         Text("Duplicates")
                         if (!list.isNullOrEmpty()) {
                             val save = list.sumOf { it.savings }
-                            Text(
+                            BarLabel(
                                 "${list.size} ${if (list.size == 1) "group" else "groups"} · up to ${formatSize(save)} to free",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -184,6 +188,7 @@ fun DuplicatesScreen() {
                 Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .verticalScroll(rememberScrollState())
                     .padding(32.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -249,11 +254,13 @@ fun DuplicatesScreen() {
 
     confirm?.let { items ->
         // Every copy of a picture picked: say so, that is rarely meant.
-        val wholeGroups = list.orEmpty().count { g -> g.items.all { it.id in live } }
+        val picked = items.mapTo(HashSet()) { it.id }
+        val wholeGroups = list.orEmpty().count { g -> g.items.all { it.id in picked } }
         ConfirmDialog(
             title = if (items.size == 1) "Move 1 item to trash?" else "Move ${items.size} items to trash?",
             text = buildString {
-                append("They can be restored from Trash for 30 days.")
+                append(if (items.size == 1) "It" else "They")
+                append(" can be restored from Trash for 30 days.")
                 if (wholeGroups > 0) {
                     append(" Careful: for ")
                     append(if (wholeGroups == 1) "one group" else "$wholeGroups groups")
@@ -309,9 +316,13 @@ private fun GroupCard(
                     )
                 }
             }
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // At large font sizes the second button goes below the first.
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 OutlinedButton(onClick = onKeepBest, modifier = Modifier.padding(start = 8.dp)) { Text("Keep best only") }
-                Spacer(Modifier.weight(1f))
                 TextButton(onClick = onNotDuplicates) { Text("Not duplicates") }
             }
         }
@@ -342,7 +353,7 @@ private fun DuplicateTile(item: MediaItem, best: Boolean, marked: Boolean, onTog
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(24.dp)
-                    .background(if (marked) Color.White else OnPhotoScrim, CircleShape),
+                    .background(if (marked) MaterialTheme.colorScheme.onError else OnPhotoScrim, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

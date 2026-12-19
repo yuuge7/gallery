@@ -257,7 +257,7 @@ class MediaRepositoryTest {
         repo.refresh()
         withTimeout(20_000) { repo.media.first { list -> list != null && list.any { it.id == a.id } && list.any { it.id == b.id } } }
 
-        val ids = File(context.cacheDir, "$tag-ids.txt").apply { writeText("${a.id}\n${b.id}") }
+        val ids = File(context.cacheDir, "$tag-ids.txt").apply { writeText("${a.id}\n${b.id}\n${Long.MAX_VALUE}") }
         val zip = File(context.cacheDir, "$tag.zip")
         val worker = TestListenableWorkerBuilder<ArchiveWorker>(context.applicationContext)
             .setInputData(
@@ -272,6 +272,8 @@ class MediaRepositoryTest {
         try {
             assertTrue("$result ${result.outputData}", result is ListenableWorker.Result.Success)
             assertEquals(2, result.outputData.getInt(ArchiveWorker.KEY_WRITTEN, -1))
+            // The third one is gone from the library: chosen, so it counts as left out.
+            assertEquals(3, result.outputData.getInt(ArchiveWorker.KEY_COUNT, -1))
             val names = ZipFile(zip).use { z -> z.entries().toList().map { it.name } }
             assertEquals(setOf("$tag.jpg", "$tag (2).jpg"), names.toSet())
             assertTrue("the list of ids is removed", !ids.exists())

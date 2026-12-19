@@ -100,7 +100,8 @@ class AuditRound2Test {
     fun onThisDayWrapsAroundNewYear() {
         val photos = listOf(item(1, LocalDateTime.of(2024, 12, 30, 10, 0)), item(2, LocalDateTime.of(2024, 12, 20, 10, 0)))
         val memories = Memories.build(photos, LocalDate.of(2026, 1, 1), UTC)
-        assertEquals(listOf("2 years ago"), memories.map { it.title })
+        // 367 days: one year and two days, though the calendar years differ by two.
+        assertEquals(listOf("1 year ago"), memories.map { it.title })
         assertEquals(listOf(1L), memories[0].items.map { it.id })
     }
 

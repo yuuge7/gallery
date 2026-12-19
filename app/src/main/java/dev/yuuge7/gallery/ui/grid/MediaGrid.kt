@@ -592,7 +592,7 @@ fun MediaCell(
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                         .size(22.dp)
-                        .background(if (selected) Color.White else OnPhotoScrim, CircleShape),
+                        .background(if (selected) MaterialTheme.colorScheme.onPrimary else OnPhotoScrim, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

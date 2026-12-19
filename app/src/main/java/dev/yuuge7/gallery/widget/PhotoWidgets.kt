@@ -285,10 +285,9 @@ object PhotoWidgets {
         }
     }
 
-    /** The photo cropped to the widget's size and cut to its [shape]. */
-    private fun render(context: Context, manager: AppWidgetManager, id: Int, item: MediaItem, shape: WidgetShape): Bitmap? {
+    /** The widget's size on the home screen now, in dp. */
+    private fun sizeDp(context: Context, manager: AppWidgetManager, id: Int): Size {
         val options = manager.getAppWidgetOptions(id)
-        val density = context.resources.displayMetrics.density
         // The launcher shows a widget at min width × max height in portrait, max width × min height
         // in landscape.
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -298,13 +297,24 @@ object PhotoWidgets {
         val hDp = options.getInt(
             if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160,
         ).coerceAtLeast(60)
+        return Size(wDp, hDp)
+    }
+
+    /** How wide and high a frame is in a widget of [w] by [h], centered in it. */
+    internal fun frameSize(shape: WidgetShape, w: Int, h: Int): Pair<Int, Int> = when (shape) {
+        WidgetShape.Rounded -> w to h
+        // Down to the widget's bottom, where the caption goes.
+        WidgetShape.Arch -> min(w, h) to h
+        WidgetShape.Circle, WidgetShape.Flower -> min(w, h) to min(w, h)
+    }
+
+    /** The photo cropped to the widget's size and cut to its [shape]. */
+    private fun render(context: Context, manager: AppWidgetManager, id: Int, item: MediaItem, shape: WidgetShape): Bitmap? {
+        val density = context.resources.displayMetrics.density
+        val widget = sizeDp(context, manager, id)
+        val (wDp, hDp) = frameSize(shape, widget.width, widget.height)
         var w = (wDp * density).toInt()
         var h = (hDp * density).toInt()
-        if (shape != WidgetShape.Rounded) {
-            val side = min(w, h)
-            w = side
-            h = side
-        }
         val scale = min(1f, MAX_PX.toFloat() / maxOf(w, h))
         w = (w * scale).toInt().coerceAtLeast(1)
         h = (h * scale).toInt().coerceAtLeast(1)
@@ -395,6 +405,11 @@ object PhotoWidgets {
             views.setViewVisibility(R.id.widget_image, View.VISIBLE)
             views.setViewVisibility(R.id.widget_message, View.GONE)
             views.setViewVisibility(R.id.widget_caption, if (hasCaption(shape)) View.VISIBLE else View.GONE)
+            // A frame narrower than the widget is centered: the caption starts inside it.
+            val density = context.resources.displayMetrics.density
+            val widget = sizeDp(context, manager, id)
+            val side = ((14 + (widget.width - frameSize(shape, widget.width, widget.height).first) / 2) * density).toInt()
+            views.setViewPadding(R.id.widget_caption, side, (24 * density).toInt(), side, (12 * density).toInt())
             views.setTextViewText(R.id.widget_title, pick.title)
             views.setTextViewText(R.id.widget_subtitle, pick.subtitle)
             views.setContentDescription(R.id.widget_image, "${pick.title}, ${pick.subtitle}")

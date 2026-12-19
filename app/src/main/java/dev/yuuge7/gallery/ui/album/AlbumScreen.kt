@@ -5,6 +5,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.semantics.Role
@@ -88,7 +89,8 @@ fun AlbumScreen(source: MediaSource) {
     val scope = rememberCoroutineScope()
     val settings by container.settings.settings.collectAsStateWithLifecycle()
     val sort = if (source == MediaSource.RecentlyAdded) AlbumSort.Newest else settings.albumSort
-    val filter = settings.albumFilter
+    // Everything in Videos is a video: the filter chosen in an album would only empty it.
+    val filter = if (source == MediaSource.Videos) KindFilter.All else settings.albumFilter
     // Sorted and filtered here, so the viewer pages through the same order the grid shows.
     val flow = remember(source, sort, filter) { container.observe(source).map { it?.sortedFor(sort, filter) } }
     val items by flow.collectAsStateWithLifecycle(initialValue = null)
@@ -155,24 +157,26 @@ fun AlbumScreen(source: MediaSource) {
                                             },
                                         )
                                     }
-                                    HorizontalDivider()
                                 }
-                                Text(
-                                    "Show",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                                KindFilter.entries.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(option.label) },
-                                        leadingIcon = { RadioButton(selected = option == filter, onClick = null) },
-                                        modifier = Modifier.choice(option == filter),
-                                        onClick = {
-                                            sortMenu = false
-                                            scope.launch { container.settings.setAlbumFilter(option) }
-                                        },
+                                if (source != MediaSource.Videos) {
+                                    if (source != MediaSource.RecentlyAdded) HorizontalDivider()
+                                    Text(
+                                        "Show",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                     )
+                                    KindFilter.entries.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(option.label) },
+                                            leadingIcon = { RadioButton(selected = option == filter, onClick = null) },
+                                            modifier = Modifier.choice(option == filter),
+                                            onClick = {
+                                                sortMenu = false
+                                                scope.launch { container.settings.setAlbumFilter(option) }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -242,7 +246,12 @@ fun AlbumScreen(source: MediaSource) {
                     else -> "Nothing here yet"
                 },
                 Modifier.padding(padding),
-            )
+            ) {
+                if (filter != KindFilter.All) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { scope.launch { container.settings.setAlbumFilter(KindFilter.All) } }) { Text("Show all") }
+                }
+            }
             else -> MediaGrid(
                 items = list,
                 columns = level.columns,
@@ -412,7 +421,7 @@ private fun Modifier.choice(on: Boolean) = semantics {
 }
 
 @Composable
-private fun EmptyMessage(text: String, modifier: Modifier) {
+private fun EmptyMessage(text: String, modifier: Modifier, action: @Composable () -> Unit = {}) {
     Column(
         modifier
             .fillMaxSize()
@@ -429,5 +438,6 @@ private fun EmptyMessage(text: String, modifier: Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        action()
     }
 }

@@ -46,6 +46,34 @@ class SearchAndMemoriesTest {
     }
 
     @Test
+    fun onThisDayReachesAcrossNewYear() {
+        fun titles(today: LocalDate, vararg taken: LocalDate) =
+            Memories.build(taken.mapIndexed { i, d -> item(i + 1L, d.atTime(12, 0)) }, today, UTC).map { it.title }
+
+        // Days old, not a year: last week's photos are no memory yet.
+        assertEquals(emptyList<String>(), titles(LocalDate.of(2027, 1, 1), LocalDate.of(2026, 12, 31)))
+        assertEquals(listOf("1 year ago"), titles(LocalDate.of(2027, 1, 1), LocalDate.of(2025, 12, 31)))
+        assertEquals(listOf("1 year ago"), titles(LocalDate.of(2026, 12, 31), LocalDate.of(2026, 1, 1)))
+        // Both sides of one New Year belong to the same memory.
+        val both = Memories.build(
+            listOf(item(1, LocalDateTime.of(2025, 12, 30, 12, 0)), item(2, LocalDateTime.of(2026, 1, 2, 12, 0))),
+            LocalDate.of(2027, 1, 1), UTC,
+        ).single()
+        assertEquals("1 year ago", both.title)
+        assertEquals(listOf(1L, 2L), both.items.map { it.id })
+    }
+
+    @Test
+    fun longMemoryKeepsItsFirstAndLastPhoto() {
+        val day = LocalDateTime.of(2025, 6, 1, 8, 0)
+        val memory = Memories.build(List(50) { item(it + 1L, day.plusMinutes(it.toLong())) }, LocalDate.of(2026, 6, 1), UTC).single()
+        assertEquals(20, memory.items.size)
+        assertEquals(1L, memory.items.first().id)
+        assertEquals(50L, memory.items.last().id)
+        assertEquals(20, memory.items.distinct().size)
+    }
+
+    @Test
     fun parsesIso6709Location() {
         assertEquals(37.4219 to -122.084, MediaDetailsReader.parseIso6709("+37.4219-122.0840/"))
         assertEquals(null, MediaDetailsReader.parseIso6709(""))

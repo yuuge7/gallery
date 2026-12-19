@@ -2,6 +2,7 @@ package dev.yuuge7.gallery.data
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -171,6 +172,8 @@ object MotionPhoto {
             }
             trim(dir)
             out
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("MotionPhoto", "Couldn't read motion of ${item.id}", e)
             null

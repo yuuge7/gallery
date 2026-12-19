@@ -303,6 +303,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
             val next = pager.currentPage + 1
             if (next >= currentItems.size) {
                 slideshow = false
+                chrome = true
             } else {
                 try {
                     pager.animateScrollToPage(next)
