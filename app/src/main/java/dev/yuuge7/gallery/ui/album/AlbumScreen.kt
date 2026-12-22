@@ -136,7 +136,8 @@ fun AlbumScreen(source: MediaSource) {
                         }
                     },
                     actions = {
-                        Box {
+                        // Nothing to sort: shown again only when a filter is what emptied the list.
+                        if (!list.isNullOrEmpty() || filter != KindFilter.All) Box {
                             IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Outlined.Sort, "Sort and filter") }
                             DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                                 if (source != MediaSource.RecentlyAdded) {
@@ -243,6 +244,9 @@ fun AlbumScreen(source: MediaSource) {
                     source is MediaSource.UserAlbum && filter == KindFilter.All ->
                         "No photos yet. Select photos anywhere and tap Album to add them."
                     filter != KindFilter.All -> "No ${filter.label.lowercase()} here"
+                    source == MediaSource.Favorites -> "No favorites yet. Tap the star on a photo or video to add it here."
+                    source == MediaSource.Videos -> "No videos yet. Videos you record or save show up here."
+                    source == MediaSource.Screenshots -> "No screenshots yet"
                     else -> "Nothing here yet"
                 },
                 Modifier.padding(padding),

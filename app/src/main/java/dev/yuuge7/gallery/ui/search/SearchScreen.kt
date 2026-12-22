@@ -72,6 +72,7 @@ import dev.yuuge7.gallery.data.search.SearchMatcher
 import dev.yuuge7.gallery.data.search.Thing
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
+import dev.yuuge7.gallery.ui.keepOpened
 import dev.yuuge7.gallery.ui.common.BarLabel
 import dev.yuuge7.gallery.ui.common.PruneSelection
 import dev.yuuge7.gallery.ui.common.rememberSelection
@@ -224,7 +225,7 @@ fun SearchScreen(navBar: @Composable () -> Unit) {
                 onOpen = {
                     // The search field keeps focus otherwise, and its keyboard covers the viewer's buttons.
                     focus.clearFocus()
-                    appState.openViewer(results, list, it)
+                    appState.openViewer(keepOpened(results, container.media.media, list), list, it)
                 },
                 contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 8.dp),
             )

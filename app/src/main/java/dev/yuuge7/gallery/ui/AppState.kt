@@ -18,6 +18,7 @@ import dev.yuuge7.gallery.data.MediaSource
 import dev.yuuge7.gallery.data.Memory
 import dev.yuuge7.gallery.ui.common.MAX_SAVED_SELECTION
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 enum class Tab { Photos, Collections, People, Search }
@@ -43,6 +44,27 @@ fun liveItems(library: Flow<List<MediaItem>?>, items: List<MediaItem>): Flow<Lis
 fun liveItems(library: List<MediaItem>, items: List<MediaItem>): List<MediaItem> {
     val byId = library.associateBy { it.id }
     return items.mapNotNull { byId[it.id] }
+}
+
+/**
+ * Search [results] as they change, plus every item of [opened] still in [library], in library order.
+ * A photo renamed in a viewer opened on search results so it no longer matches stays open, instead
+ * of the viewer silently moving to its neighbour.
+ */
+fun keepOpened(
+    results: Flow<List<MediaItem>?>,
+    library: Flow<List<MediaItem>?>,
+    opened: List<MediaItem>,
+): Flow<List<MediaItem>?> {
+    val openedIds = opened.mapTo(HashSet()) { it.id }
+    return combine(results, library) { found, all -> keepOpened(found, all, openedIds) }
+}
+
+fun keepOpened(found: List<MediaItem>?, library: List<MediaItem>?, opened: Set<Long>): List<MediaItem>? {
+    if (library == null) return found
+    val keep = HashSet(opened)
+    found?.mapTo(keep) { it.id }
+    return library.filter { it.id in keep }
 }
 
 @Immutable

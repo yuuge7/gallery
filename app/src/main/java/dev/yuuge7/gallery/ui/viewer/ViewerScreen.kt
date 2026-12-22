@@ -355,11 +355,14 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
         }
     }
     // ---- Motion photos: the short video stored in the photo's file ----
-    val motionFile by produceState<File?>(null, current?.id, current?.dateModified) {
+    // Tagged with its item: right after a swipe the state still holds the previous photo's clip, which
+    // must not play over the new one.
+    val motionOf by produceState<Pair<Long, File>?>(null, current?.id, current?.dateModified) {
         value = null
         val item = current ?: return@produceState
-        if (!item.isVideo && item.externalUri == null) value = MotionPhoto.video(context, item)
+        if (!item.isVideo && item.externalUri == null) value = MotionPhoto.video(context, item)?.let { item.id to it }
     }
+    val motionFile = motionOf?.takeIf { it.first == current?.id }?.second
     LaunchedEffect(current?.id, motionFile) {
         motionPlaying = motionFile != null && settings.motionAutoplay && !slideshow
     }
@@ -518,8 +521,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                 } else {
                     PhotoPage(
                         item, zoom, onTap, onVDrag, onVDragEnd,
-                        motionPlayer = if (isCurrent && motionPlaying) player else null,
-                        motionShown = isCurrent && motionPlaying && firstFrame,
+                        motionPlayer = if (isCurrent && motionPlaying && motionFile != null) player else null,
+                        motionShown = isCurrent && motionPlaying && motionFile != null && firstFrame,
                     )
                 }
             }

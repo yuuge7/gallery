@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.MoreVert
@@ -84,6 +85,7 @@ import dev.yuuge7.gallery.data.faces.PersonRow
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Route
+import dev.yuuge7.gallery.ui.openAppSettings
 import dev.yuuge7.gallery.ui.Tab
 import dev.yuuge7.gallery.ui.common.LibrarySelectionBar
 import dev.yuuge7.gallery.ui.common.LocalMediaActions
@@ -522,14 +524,23 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
         bottomBar = navBar,
     ) { padding ->
         if (visible.isEmpty() && hidden.isEmpty()) {
-            Box(
+            val context = LocalContext.current
+            Column(
                 Modifier
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
                     .padding(32.dp),
-                contentAlignment = Alignment.Center,
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Icon(
+                    Icons.Outlined.People,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(72.dp),
+                )
+                Spacer(Modifier.height(16.dp))
                 Text(
                     when {
                         !settings.faceGrouping -> "Turn on \"Group similar faces\" in Settings to see people here."
@@ -542,6 +553,11 @@ fun PeopleScreen(partial: Boolean, navBar: @Composable () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                // Straight to the place that changes it, not a description of the way there.
+                when {
+                    !settings.faceGrouping -> TextButton(onClick = { appState.push(Route.Settings) }) { Text("Open settings") }
+                    partial -> TextButton(onClick = { openAppSettings(context) }) { Text("Allow all in settings") }
+                }
             }
             return@Scaffold
         }
