@@ -32,7 +32,8 @@ sealed interface Route {
     data object Places : Route
 }
 
-enum class ViewerMode { Normal, Trash, External }
+/** [Locked]: a camera's shot shown above the lock screen; it offers nothing but looking at it. */
+enum class ViewerMode { Normal, Trash, External, Locked }
 
 /**
  * [items] as [library] has them now, in the same order: a viewer opened on a fixed list (a duplicate
@@ -82,7 +83,7 @@ data class RestoredViewer(val id: Long, val trash: Boolean) {
     companion object {
         /** Null for a viewer of a file another app opened: that one isn't part of the library. */
         fun of(session: ViewerSession, currentId: Long?): RestoredViewer? {
-            if (session.mode == ViewerMode.External) return null
+            if (session.mode == ViewerMode.External || session.mode == ViewerMode.Locked) return null
             val id = currentId ?: session.startId
             return if (id > 0) RestoredViewer(id, session.mode == ViewerMode.Trash) else null
         }
@@ -181,6 +182,7 @@ class AppState {
 
     /** Goes back to the Photos tab, scrolled to [id]'s date. The caller closes the viewer. */
     fun showInPhotos(id: Long) {
+        closeAppWithViewer = false
         stack.clear()
         tab = Tab.Photos
         photosSelection = emptySet()
@@ -214,7 +216,11 @@ class AppState {
      */
     var viewerToRestore by mutableStateOf<RestoredViewer?>(null)
 
+    /** The viewer was opened by the camera's thumbnail button: closing it goes back to the camera. */
+    var closeAppWithViewer = false
+
     fun closeViewer() {
+        closeAppWithViewer = false
         viewerToRestore = null
         viewer = null
         viewerCurrentId = null

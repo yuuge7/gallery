@@ -493,7 +493,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                     when {
                         drag.y > threshold || vy > 2500f -> close()
                         else -> {
-                            if (drag.y < -threshold / 2 || vy < -2500f) showDetails = true
+                            val swipedUp = drag.y < -threshold / 2 || vy < -2500f
+                            if (swipedUp && session.mode != ViewerMode.Locked) showDetails = true
                             scope.launch {
                                 val start = drag
                                 try {
@@ -560,7 +561,7 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                         .padding(bottom = 24.dp)
                         .heightIn(min = 64.dp)
                 ) {
-                if (session.mode != ViewerMode.External && current.dateTaken > 0) {
+                if (session.mode != ViewerMode.External && session.mode != ViewerMode.Locked && current.dateTaken > 0) {
                     val locale = LocalConfiguration.current.locales[0]
                     val (day, time) = remember(current.dateTaken, locale) { viewerTitle(context, current.dateTaken, locale) }
                     Column(
@@ -726,6 +727,8 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
                                 }
                                 BottomAction(Icons.Outlined.Info, "Info") { showDetails = true }
                             }
+                            // Above the lock screen: whoever holds the phone may look, nothing more.
+                            ViewerMode.Locked -> Unit
                         }
                     }
                 }

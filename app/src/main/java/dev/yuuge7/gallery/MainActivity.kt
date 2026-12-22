@@ -1,6 +1,7 @@
 package dev.yuuge7.gallery
 
 import dev.yuuge7.gallery.widget.PhotoWidgets
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -25,8 +26,11 @@ import dev.yuuge7.gallery.ui.GalleryRoot
 import dev.yuuge7.gallery.ui.LocalAppContainer
 import dev.yuuge7.gallery.ui.theme.GalleryTheme
 
-/** A widget tap asking to show [mediaId]; [token] tells one tap from the next. */
-data class OpenRequest(val mediaId: Long, val token: Long)
+/**
+ * A widget tap (or the camera's thumbnail button) asking to show [mediaId]; [token] tells one tap
+ * from the next. [review]: from the camera, so closing the viewer goes back to it.
+ */
+data class OpenRequest(val mediaId: Long, val token: Long, val review: Boolean = false)
 
 /** The library: launcher entry point. Photos other apps ask to show open in [ExternalViewerActivity]. */
 class MainActivity : ComponentActivity() {
@@ -49,11 +53,28 @@ class MainActivity : ComponentActivity() {
 
     private fun openRequestOf(intent: Intent?): OpenRequest? =
         intent?.getLongExtra(PhotoWidgets.EXTRA_OPEN_MEDIA, -1L)?.takeIf { it > 0 }
-            ?.let { OpenRequest(it, SystemClock.elapsedRealtimeNanos()) }
+            ?.let { OpenRequest(it, SystemClock.elapsedRealtimeNanos(), review = intent.getBooleanExtra(EXTRA_REVIEW, false)) }
+
+    companion object {
+        private const val EXTRA_REVIEW = "dev.yuuge7.gallery.REVIEW"
+
+        /** Opens library item [mediaId] for the camera's thumbnail button (see ExternalViewerActivity). */
+        fun reviewIntent(context: Context, mediaId: Long): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(PhotoWidgets.EXTRA_OPEN_MEDIA, mediaId)
+                .putExtra(EXTRA_REVIEW, true)
+    }
 }
 
-/** Shared by both activities: theme, system bars and the app's root UI. */
-internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openRequest: State<OpenRequest?>? = null) {
+/**
+ * Shared by both activities: theme, system bars and the app's root UI. [locked]: a camera's shot
+ * shown above the lock screen, read-only.
+ */
+internal fun ComponentActivity.setGalleryContent(
+    external: MediaItem?,
+    openRequest: State<OpenRequest?>? = null,
+    locked: Boolean = false,
+) {
     val container = (application as GalleryApp).container
     // Until the settings are read the content draws nothing: hold the first frame instead, so the
     // launch screen (app icon) stays up rather than giving way to an empty window.
@@ -89,7 +110,7 @@ internal fun ComponentActivity.setGalleryContent(external: MediaItem?, openReque
         }
         GalleryTheme(settings.theme, settings.dynamicColor) {
             CompositionLocalProvider(LocalAppContainer provides container) {
-                GalleryRoot(external, onExternalClose = { finish() }, openRequest = openRequest?.value)
+                GalleryRoot(external, onExternalClose = { finish() }, openRequest = openRequest?.value, locked = locked)
             }
         }
     }

@@ -86,9 +86,15 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openRequest: OpenRequest? = null) {
+fun GalleryRoot(
+    externalItem: MediaItem?,
+    onExternalClose: () -> Unit,
+    openRequest: OpenRequest? = null,
+    locked: Boolean = false,
+) {
     val container = LocalAppContainer.current
     val appState = rememberSaveable(saver = AppState.Saver) { AppState() }
     val actions = rememberMediaActions(container.media, appState.snackbar) { id ->
@@ -104,7 +110,10 @@ fun GalleryRoot(externalItem: MediaItem?, onExternalClose: () -> Unit, openReque
         ) {
             if (externalItem != null) {
                 val session = remember {
-                    ViewerSession(flowOf(listOf(externalItem)), listOf(externalItem), externalItem.id, ViewerMode.External)
+                    ViewerSession(
+                        flowOf(listOf(externalItem)), listOf(externalItem), externalItem.id,
+                        if (locked) ViewerMode.Locked else ViewerMode.External,
+                    )
                 }
                 ViewerScreen(session, onClosed = onExternalClose)
             } else {
@@ -202,8 +211,15 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
     LaunchedEffect(openRequest, access) {
         val request = openRequest ?: return@LaunchedEffect
         if (request.token == handled || access == MediaAccess.None) return@LaunchedEffect
-        val all = container.media.media.filterNotNull().first()
+        var all = container.media.media.filterNotNull().first()
         handled = request.token
+        if (all.none { it.id == request.mediaId }) {
+            // A shot the camera saved a moment ago may not be read yet (or still be pending): read again.
+            container.media.refresh()
+            withTimeoutOrNull(5_000) {
+                container.media.media.filterNotNull().first { list -> list.any { it.id == request.mediaId } }
+            }?.let { all = it }
+        }
         val item = all.firstOrNull { it.id == request.mediaId } ?: run {
             // Deleted or moved since the widget drew it: say so rather than open nothing. With
             // access to selected photos only, it may just not be one of them.
@@ -216,6 +232,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         val timeline = container.timeline.filterNotNull().first()
         if (timeline.any { it.id == item.id }) appState.openViewer(container.timeline, timeline, item)
         else appState.openViewer(container.media.media, all, item)
+        appState.closeAppWithViewer = request.review
     }
 
     // A viewer that was open when Android ended the process: open it again on the same photo, if
@@ -328,7 +345,11 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
         appState.viewer?.let { session ->
             key(session) {
                 Box(Modifier.fillMaxSize().hiddenFromAccessibility(editorOpen)) {
-                    ViewerScreen(session, onClosed = { appState.closeViewer() })
+                    ViewerScreen(session, onClosed = {
+                        val backToCamera = appState.closeAppWithViewer
+                        appState.closeViewer()
+                        if (backToCamera) activity?.finish()
+                    })
                 }
             }
         }

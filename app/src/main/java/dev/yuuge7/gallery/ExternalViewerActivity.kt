@@ -23,11 +23,25 @@ import dev.yuuge7.gallery.data.MediaItem
  * Shows one photo or video another app asked us to open (ACTION_VIEW). Runs in its own task
  * (taskAffinity="" in the manifest), so it never piles up on top of the library: launching
  * Gallery afterwards opens the library, not a stale viewer.
+ *
+ * Also the camera's thumbnail button (the REVIEW actions): a photo of the library opens in the
+ * library's viewer, where the shots before it are a swipe away; back returns to the camera. From
+ * the lock screen (REVIEW_SECURE) only the photo itself shows, above the lock screen, read-only.
  */
 class ExternalViewerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val locked = intent?.action == MediaStore.ACTION_REVIEW_SECURE
+        if (locked) setShowWhenLocked(true)
+        if (savedInstanceState == null) {
+            libraryReviewId(intent)?.let { id ->
+                // No NEW_TASK: the library opens in the camera's task, so back returns to the camera.
+                startActivity(MainActivity.reviewIntent(this, id))
+                finish()
+                return
+            }
+        }
         // Reading the file can be slow (a cloud provider may download it first): never on the main
         // thread. The screen stays black until it is known what to show.
         lifecycleScope.launch {
@@ -36,7 +50,7 @@ class ExternalViewerActivity : ComponentActivity() {
                 Toast.makeText(this@ExternalViewerActivity, "Can't open this file", Toast.LENGTH_SHORT).show()
                 finish()
             } else {
-                setGalleryContent(external = item)
+                setGalleryContent(external = item, locked = locked)
             }
         }
     }
@@ -56,15 +70,44 @@ internal fun externalMime(intentType: String?, providerType: String?): String {
         ?: "image/*"
 }
 
-/** The item behind a VIEW intent, or null when there is none or it can't be read. */
+/** What a camera sends when its thumbnail is tapped; older cameras use the second one. */
+internal val REVIEW_ACTIONS = setOf(MediaStore.ACTION_REVIEW, "com.android.camera.action.REVIEW")
+
+/**
+ * The library id to open in the library's viewer for a camera's REVIEW intent: a MediaStore photo
+ * or video of this user. Null for anything else (the single-file viewer handles that). No read
+ * grant is needed: the photo is one of the library's, which anyone may open Gallery on, and the
+ * sender learns nothing from it. Without photo access the library asks for it first, then opens it.
+ */
+internal fun libraryReviewId(intent: Intent?): Long? {
+    val uri = intent?.data ?: return null
+    return reviewMediaId(intent.action, uri.scheme, uri.authority, uri.lastPathSegment)
+}
+
+/** [libraryReviewId] on the parts of the intent: an id only for a same-user MediaStore link. */
+internal fun reviewMediaId(action: String?, scheme: String?, authority: String?, lastSegment: String?): Long? {
+    if (action !in REVIEW_ACTIONS) return null
+    if (scheme != ContentResolver.SCHEME_CONTENT || authority != MediaStore.AUTHORITY) return null
+    return lastSegment?.toLongOrNull()?.takeIf { it > 0 }
+}
+
+/** How long after a shot the lock-screen camera may still show it without a read grant. */
+private const val LOCKED_REVIEW_WINDOW_MS = 60 * 60 * 1000L
+
+/** The item behind a VIEW or REVIEW intent, or null when there is none or it can't be read. */
 internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
-    if (intent?.action != Intent.ACTION_VIEW) return null
+    val action = intent?.action ?: return null
+    if (action != Intent.ACTION_VIEW && action != MediaStore.ACTION_REVIEW_SECURE && action !in REVIEW_ACTIONS) return null
     val uri = intent.data ?: return null
     if (!acceptsUri(uri)) {
         Log.w(TAG, "Refusing to open a ${uri.scheme} link: only content:// links can be opened")
         return null
     }
-    if (!senderMayRead(uri.authority, intent.flags)) {
+    // The lock-screen camera may not grant its shot. Without a grant only a photo taken in the last
+    // hour shows: anything older would be the library, open to whoever holds the locked phone.
+    val lockedShot = action == MediaStore.ACTION_REVIEW_SECURE &&
+        recentlyAdded(context, uri, System.currentTimeMillis(), LOCKED_REVIEW_WINDOW_MS)
+    if (!lockedShot && !senderMayRead(uri.authority, intent.flags)) {
         Log.w(TAG, "Refusing to open a link sent without a read grant")
         return null
     }
@@ -126,6 +169,20 @@ internal fun externalItem(context: Context, intent: Intent?): MediaItem? {
         externalUri = uri.toString(),
     )
 }
+
+/** Whether [uri] is a MediaStore row of this user added at most [windowMs] before [now]. */
+private fun recentlyAdded(context: Context, uri: Uri, now: Long, windowMs: Long): Boolean {
+    if (uri.authority != MediaStore.AUTHORITY) return false
+    val addedSec = runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATE_ADDED), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+    }.getOrNull() ?: return false
+    return addedInWindow(addedSec * 1000, now, windowMs)
+}
+
+internal fun addedInWindow(addedMs: Long, now: Long, windowMs: Long): Boolean =
+    addedMs > 0 && addedMs <= now + 60_000 && now - addedMs <= windowMs
 
 /** Capture (or else modification) time when the provider is MediaStore; 0 otherwise. */
 private fun captureTime(context: Context, uri: Uri): Long {
