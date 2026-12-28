@@ -68,6 +68,29 @@ fun keepOpened(found: List<MediaItem>?, library: List<MediaItem>?, opened: Set<L
     return library.filter { it.id in keep }
 }
 
+/** An edited copy saved from the open viewer: its id and the item it was made from. */
+data class SavedCopy(val id: Long, val originalId: Long)
+
+/**
+ * [items] plus the [copies] saved while they were open, each right before its original. A viewer
+ * opened on Favorites, an album, a person or search results lists only what belongs there, which a
+ * new copy doesn't: without this it would stay on the original as if nothing had been saved.
+ * Copies [library] doesn't have (not read yet, or deleted) are left out.
+ */
+fun withCopies(items: List<MediaItem>, library: List<MediaItem>?, copies: List<SavedCopy>): List<MediaItem> {
+    if (copies.isEmpty() || library == null) return items
+    val out = items.toMutableList()
+    // Oldest first, so a copy of a copy finds the one it was made from.
+    for (copy in copies) {
+        if (out.any { it.id == copy.id }) continue
+        val item = library.firstOrNull { it.id == copy.id } ?: continue
+        val at = out.indexOfFirst { it.id == copy.originalId }
+        // The original is gone (deleted after the copy was saved): the copy stays, at the end.
+        out.add(if (at >= 0) at else out.size, item)
+    }
+    return out
+}
+
 @Immutable
 class ViewerSession(
     val items: Flow<List<MediaItem>?>,
@@ -149,6 +172,18 @@ class AppState {
     /** Set after saving an edited copy so the viewer moves to it once it shows up. */
     var viewerJumpTo by mutableStateOf<Long?>(null)
 
+    /** Edited copies saved from the open viewer, oldest first: it shows them too (see [withCopies]). */
+    var viewerCopies by mutableStateOf(emptyList<SavedCopy>())
+        private set
+
+    /** An editor saved [copyId], made from [originalId]: the open viewer moves to it. */
+    fun copySaved(copyId: Long, originalId: Long) {
+        // No viewer to follow: a stale target would make a later one jump.
+        if (viewer == null) return
+        viewerCopies = viewerCopies + SavedCopy(copyId, originalId)
+        viewerJumpTo = copyId
+    }
+
     var editing by mutableStateOf<MediaItem?>(null)
     var editingVideo by mutableStateOf<MediaItem?>(null)
 
@@ -225,6 +260,7 @@ class AppState {
         viewer = null
         viewerCurrentId = null
         viewerJumpTo = null
+        viewerCopies = emptyList()
     }
 
     companion object {

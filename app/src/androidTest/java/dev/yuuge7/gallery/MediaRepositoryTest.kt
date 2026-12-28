@@ -247,6 +247,8 @@ class MediaRepositoryTest {
         // Editing the copy again: same base name (MediaStore numbers it), no "_edited_edited".
         val again = read(ContentUris.parseId(repo.saveEdited(copy, edited)!!))!!
         assertEquals("$tag" + "_edited (1).jpg", again.displayName)
+        // The library lists it without a restart.
+        assertNotNull(withTimeout(10_000) { repo.media.first { list -> list.orEmpty().any { it.id == copy.id } } })
     }
 
     @Test

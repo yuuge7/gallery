@@ -529,6 +529,8 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             check(written) { "Encoding the edited photo failed" }
             copyExif(original, target)
             publish(target, mime, original.dateTaken)
+            // Don't wait for MediaStore to announce it: the viewer is about to move to the copy.
+            refresh()
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited copy failed", e)
@@ -558,6 +560,7 @@ class MediaRepository(private val context: Context, scope: CoroutineScope) {
             // The editor wrote the recording date into the file. Its modified time must stay different:
             // a video whose two dates are equal counts as undated (see NameDates.captureTime).
             publish(target, "video/mp4", dateTaken = 0)
+            refresh()
             target
         } catch (e: Exception) {
             Log.w(TAG, "Saving edited video failed", e)

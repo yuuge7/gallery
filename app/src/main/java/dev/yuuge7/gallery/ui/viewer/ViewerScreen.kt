@@ -137,6 +137,7 @@ import dev.yuuge7.gallery.ui.LocalAppState
 import dev.yuuge7.gallery.ui.Tab
 import dev.yuuge7.gallery.ui.ViewerMode
 import dev.yuuge7.gallery.ui.ViewerSession
+import dev.yuuge7.gallery.ui.withCopies
 import dev.yuuge7.gallery.ui.common.ConfirmDialog
 import dev.yuuge7.gallery.ui.common.FolderPickerSheet
 import dev.yuuge7.gallery.ui.common.BarShade
@@ -164,7 +165,9 @@ fun ViewerScreen(session: ViewerSession, onClosed: () -> Unit) {
     val density = LocalDensity.current
 
     val loaded by session.items.collectAsState(initial = session.initial)
-    val items = loaded ?: session.initial
+    val library by container.media.media.collectAsState()
+    val copies = appState.viewerCopies
+    val items = remember(loaded, library, copies) { withCopies(loaded ?: session.initial, library, copies) }
     val currentItems by rememberUpdatedState(items)
 
     val startIndex = remember { session.initial.indexOfFirst { it.id == session.startId }.coerceAtLeast(0) }

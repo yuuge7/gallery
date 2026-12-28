@@ -357,7 +357,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
             key(item.id) {
                 VideoEditorScreen(item, draft = appState.editorDraft, onDraft = { appState.editorDraft = it }) { savedId ->
                     appState.closeEditor()
-                    if (savedId != null) appState.viewerJumpTo = savedId
+                    if (savedId != null) appState.copySaved(savedId, item.id)
                 }
             }
         }
@@ -365,7 +365,7 @@ private fun Library(appState: AppState, openRequest: OpenRequest?) {
             key(item.id) {
                 EditorScreen(item, draft = appState.editorDraft, onDraft = { appState.editorDraft = it }) { savedId ->
                     appState.closeEditor()
-                    if (savedId != null) appState.viewerJumpTo = savedId
+                    if (savedId != null) appState.copySaved(savedId, item.id)
                 }
             }
         }
